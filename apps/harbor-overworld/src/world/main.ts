@@ -1480,7 +1480,10 @@ const plane = bindSeaplane(
   () => !boat.aboard && canUseVehicles(),
   () => touchControls('plane'),
   (amount) => touchControls('plane-pitch', amount),
-  announce,
+  () => {
+    worldAudio.playPlaneCrash();
+    announce('You crashed. :(');
+  },
 );
 const map = element<HTMLCanvasElement>('minimap');
 const mapContext = map.getContext('2d');

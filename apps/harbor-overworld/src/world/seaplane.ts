@@ -93,7 +93,7 @@ export function bindSeaplane(
   canUse: () => boolean,
   onToggle: () => void,
   onPitch: (amount: number) => void,
-  announce: (text: string) => void,
+  onCrash: () => void,
 ) {
   const panel = document.createElement('div');
   panel.className = 'plane-controls';
@@ -281,7 +281,7 @@ export function bindSeaplane(
         const { x, y, z, yaw } = next.crash;
         reset();
         player.reset({ x, y: y + CABIN_FLOOR + EYE_HEIGHT, z, yaw, pitch: 0 });
-        announce('You crashed. :(');
+        onCrash();
       } else {
         flight = next;
         syncView();

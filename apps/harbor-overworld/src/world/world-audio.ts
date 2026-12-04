@@ -60,6 +60,7 @@ export function createWorldAudio(onBlocked: (blocked: boolean) => void) {
       context = new AudioContext();
       context.addEventListener('statechange', update);
       void load(context, 'gunshot');
+      void load(context, 'plane-crash');
       void load(context, 'shark-scream');
       for (const index of HIT_LINES.keys()) void load(context, `hit-${index}`);
     }
@@ -99,6 +100,9 @@ export function createWorldAudio(onBlocked: (blocked: boolean) => void) {
 
   return {
     unlock,
+    playPlaneCrash() {
+      play('plane-crash', 0.85);
+    },
     setSharkInWater(active: boolean) {
       if (water === active) return;
       water = active;
