@@ -36,6 +36,13 @@ const sprint: Scenario = {
 };
 
 export const scenarios = {
+  robots: {
+    label: 'Watch the harbor robots',
+    x: -3.5,
+    z: 18.5,
+    yaw: Math.PI / 2,
+    segments: [{ frames: 42, forward: 1 }, { frames: 300 }],
+  },
   shooting: {
     label: 'Practice King Mode',
     ...SPAWN,
@@ -72,6 +79,13 @@ export const scenarios = {
     x: 3.5,
     z: 29.5,
     yaw: Math.PI / 2,
+    segments: [],
+  },
+  'shark-dock': {
+    label: 'Watch the shark swim around the dock',
+    x: 12.5,
+    z: 15.5,
+    yaw: Math.PI * 0.85,
     segments: [],
   },
   'open-water': {

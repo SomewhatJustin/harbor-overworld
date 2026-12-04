@@ -1,6 +1,7 @@
 import type { PlanePose } from './flight.ts';
 import type { SharkPose } from './land-shark.ts';
 import type { PostMark } from './post-marks.ts';
+import type { RobotPose } from './robots.ts';
 import type { RoomVehicles, VehicleReport } from './vehicles.ts';
 import { MAX_PITCH } from './movement.ts';
 import { inWorld, WATER } from './terrain.ts';
@@ -181,6 +182,7 @@ export type PresenceMessage =
       crown: RoomCrown;
       vehicles: RoomVehicles;
       shark: SharkPose;
+      robots: RobotPose[];
     };
 
 const resetClock = new Intl.DateTimeFormat('en-US', {

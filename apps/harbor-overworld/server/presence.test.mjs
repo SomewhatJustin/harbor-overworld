@@ -249,6 +249,14 @@ test('standalone Overworld bundle', { timeout: 20000 }, async (t) => {
         snapshot.players.find((p) => p.id === second.id),
         { id: second.id, ...pose, x: 4 },
       );
+      const matching = await a.until(
+        (m) => m.type === 'players' && m.players.length === 2,
+      );
+      assert.deepEqual(matching.robots, snapshot.robots);
+      assert.deepEqual(
+        snapshot.robots.map(({ kind }) => kind),
+        ['courier', 'dockhand', 'lookout'],
+      );
       await sleep(100); // The protocol rate-limits pose updates.
       a.send({ ...pose, x: 5 });
       await b.until(

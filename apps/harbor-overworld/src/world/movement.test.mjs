@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fly, parkedPlane } from './flight.ts';
 import { createLandShark, LAND_SHARK_SPEED } from './land-shark.ts';
+import { choosePatrol } from './lookout-model.ts';
 import { sharkHitDepth } from './shot-ray.ts';
 import { traceShot } from './shot-trace.ts';
 import {
@@ -12,7 +13,9 @@ import {
   WALK_SPEED,
 } from './movement.ts';
 import { replayScenario, scenarios, scenarioView } from './scenarios.ts';
+import { RobotCrew, ROBOT_KINDS } from './robots.ts';
 import {
+  DOCK,
   ground,
   inWorld,
   ISLAND_BOUNDS,
@@ -221,6 +224,254 @@ test('the land shark swims at the midpoint between walking and sprinting and kil
     bitten = shark.step(0.1, [swimmer, bystander, driver]);
   assert.equal(shark.pose.inWater, true);
   assert.deepEqual(bitten, [swimmer.id]);
+});
+
+test('the shark goes around the end of the dock to reach a swimmer', () => {
+  const shark = createLandShark();
+  const view = scenarioView(scenarios['shark-dock']);
+  const swimmer = { ...view, id: 1, y: view.y - EYE_HEIGHT };
+  let wentAround = false;
+  for (let tick = 0; tick < 80; tick++) {
+    const victims = shark.step(0.1, [swimmer]);
+    const { x, z } = shark.pose;
+    if (Math.abs(z - DOCK.z) <= DOCK.halfWidth) {
+      assert.ok(x > DOCK.end, `the shark entered the dock at ${x}, ${z}`);
+      wentAround = true;
+    }
+    if (victims.includes(swimmer.id)) {
+      assert.ok(wentAround);
+      return;
+    }
+  }
+  assert.fail('the shark never reached the swimmer');
+});
+
+test('robot routines replay with the same player input at different update rates', () => {
+  const scene = scenarios.robots;
+  const frames = replay(scene);
+  const room = new RobotCrew();
+  const solo = new RobotCrew();
+  for (let frame = 0; frame < 240; frame++) {
+    const view = frames[Math.min(frame * 6, frames.length - 1)];
+    const walkers = [{ ...view, y: view.y - EYE_HEIGHT, id: 1 }];
+    room.step(0.1, walkers);
+    for (let tick = 0; tick < 6; tick++) solo.step(1 / 60, walkers);
+    assert.deepEqual(room.poses, solo.poses);
+  }
+});
+
+test('robots revisit the harbor and reach all four distant stops repeatedly', () => {
+  const destinations = [
+    ['lighthouse', ({ kind, z }) => kind === 'courier' && z < -32],
+    ['west trail', ({ kind, x }) => kind === 'dockhand' && x < -20],
+    ['stone arch', ({ kind, x }) => kind === 'lookout' && x < -16],
+    ['south beacon', ({ kind, z }) => kind === 'lookout' && z > 60],
+  ];
+  const atSpawn = { ...SPAWN, id: 1, y: ground(SPAWN.x, SPAWN.z), yaw: 0 };
+  for (const walkers of [[], [atSpawn]]) {
+    const robots = new RobotCrew();
+    const shark = createLandShark();
+    for (let period = 0; period < 3; period++) {
+      const home = new Set();
+      const away = new Set();
+      for (let tick = 0; tick < 2000; tick++) {
+        robots.step(0.1, walkers, shark.pose);
+        robots.eat(shark.step(0.1, robots.targets));
+        for (const pose of robots.poses) {
+          const { kind, x, z } = pose;
+          if (x >= 0 && x < 9 && z >= 10 && z < 28) home.add(kind);
+          if (pose.action === 'working' || pose.action === 'greeting') {
+            for (const [name, isAtStop] of destinations)
+              if (isAtStop(pose)) away.add(name);
+          }
+          assert.ok(
+            STATIONS.every((station) => stationPenetration(station, x, z) <= 0),
+            `${kind} crossed a noticeboard at ${x}, ${z}`,
+          );
+        }
+      }
+      assert.deepEqual(home, new Set(ROBOT_KINDS));
+      assert.deepEqual(away, new Set(destinations.map(([name]) => name)));
+    }
+  }
+});
+
+test('robots sprint on patrol and look at a player moving along the trail', () => {
+  const robots = new RobotCrew();
+  const shark = createLandShark();
+  const observations = Object.fromEntries(
+    ROBOT_KINDS.map((kind) => [
+      kind,
+      { samples: 0, sprint: 0, nearby: 0, looking: 0, greeted: false },
+    ]),
+  );
+  for (let tick = 0; tick < 6000; tick++) {
+    const x = SPAWN.x;
+    const z = SPAWN.z + 15 * Math.sin(tick / 170);
+    const walker = { x, z, y: ground(x, z), id: 1, yaw: 0 };
+    robots.step(0.1, [walker], shark.pose);
+    robots.eat(shark.step(0.1, robots.targets));
+    for (const pose of robots.poses) {
+      const data = observations[pose.kind];
+      data.samples++;
+      if (pose.action === 'sprinting') data.sprint++;
+      if (pose.action === 'greeting') data.greeted = true;
+      const separation = Math.hypot(x - pose.x, z - pose.z);
+      if (separation > 8 || separation < 0.3) continue;
+      data.nearby++;
+      const angle = Math.atan2(x - pose.x, pose.z - z) - pose.headYaw;
+      if (Math.cos(angle) >= Math.cos(Math.PI / 6)) data.looking++;
+    }
+  }
+  for (const [kind, data] of Object.entries(observations)) {
+    assert.ok(data.sprint / data.samples >= 0.1, `${kind} rarely sprinted`);
+    assert.ok(
+      data.looking / data.nearby >= 0.65,
+      `${kind} missed nearby players`,
+    );
+    assert.ok(data.greeted, `${kind} never acknowledged the player`);
+  }
+});
+
+test('the Lookout model favors overdue stops and changes plans for nearby players', () => {
+  assert.equal(
+    choosePatrol([
+      [0.2, 1, 0.3, 0],
+      [1, 0, 0.8, 0],
+    ]),
+    1,
+  );
+  assert.equal(
+    choosePatrol([
+      [1, 0, 0.3, 0],
+      [1, 0, 0.8, 0],
+    ]),
+    0,
+  );
+  assert.equal(
+    choosePatrol([
+      [1, 0, 0.3, 0],
+      [1, 1, 0.8, 0],
+    ]),
+    1,
+  );
+});
+
+test('robots run from a nearby King on dry land, then rejoin their patrols', () => {
+  const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+  for (const { x, z } of [SPAWN, { x: -2.5, z: 15.5 }]) {
+    const robots = new RobotCrew();
+    const player = { x, z, id: 1, y: ground(x, z), yaw: 0 };
+    const king = { pose: player, obstacles };
+    const starts = new Map(robots.poses.map((pose) => [pose.kind, pose]));
+
+    robots.step(0.1, [player], undefined, king);
+    for (const pose of robots.poses) {
+      assert.equal(pose.action, 'sprinting');
+      assert.ok(
+        distance(pose, player) > distance(starts.get(pose.kind), player),
+      );
+    }
+    for (let tick = 0; tick < 75; tick++) {
+      robots.step(0.1, [player], undefined, king);
+      for (const { kind, x, z } of robots.poses) {
+        assert.ok(ground(x, z) >= WATER, `${kind} fled into the water`);
+        assert.ok(
+          STATIONS.every((station) => stationPenetration(station, x, z) <= 0),
+          `${kind} ran through a noticeboard`,
+        );
+      }
+    }
+    for (const pose of robots.poses) assert.ok(distance(pose, player) >= 16);
+
+    const rejoined = new Set();
+    for (let tick = 0; tick < 360; tick++) {
+      robots.step(1 / 60, [player]);
+      for (const pose of robots.poses) {
+        if (distance(pose, starts.get(pose.kind)) < 0.01)
+          rejoined.add(pose.kind);
+      }
+    }
+    assert.deepEqual(rejoined, new Set(ROBOT_KINDS));
+  }
+});
+
+test('robots sprint back to land when the shark approaches and stay dry afterward', () => {
+  const robots = new RobotCrew();
+  const shark = createLandShark();
+  const sprinting = new Set();
+  const reachedLand = new Map();
+  for (let tick = 0; tick < 440; tick++) {
+    robots.step(0.1, [], shark.pose);
+    robots.eat(shark.step(0.1, robots.targets));
+    for (const { kind, action, x, z } of robots.poses) {
+      if (action === 'sprinting') sprinting.add(kind);
+      const dry = ground(x, z) >= WATER;
+      if (dry && sprinting.has(kind) && !reachedLand.has(kind))
+        reachedLand.set(kind, tick);
+      const escapedAt = reachedLand.get(kind);
+      if (escapedAt !== undefined && tick - escapedAt < 190)
+        assert.ok(dry, `${kind} went back into the water too soon`);
+    }
+  }
+  assert.deepEqual(new Set(reachedLand.keys()), new Set(ROBOT_KINDS));
+});
+
+test('all three robots can be caught on their routes, sink, and return', () => {
+  const robots = new RobotCrew();
+  const shark = createLandShark();
+  const caught = new Set();
+  const absent = new Set();
+  const returned = new Set();
+  for (let tick = 0; tick < 350; tick++) {
+    // Isolate shark contact from avoidance so each robot reaches the water.
+    robots.step(0.1, []);
+    robots.eat(shark.step(0.1, robots.targets));
+    const poses = robots.poses;
+    for (const kind of ROBOT_KINDS) {
+      const pose = poses.find((pose) => pose.kind === kind);
+      if (pose?.action === 'sinking') {
+        assert.ok(ground(pose.x, pose.z) < WATER);
+        caught.add(kind);
+      } else if (!pose && caught.has(kind)) {
+        absent.add(kind);
+      } else if (pose && absent.has(kind)) {
+        returned.add(kind);
+      }
+    }
+    for (const { x, z } of poses) {
+      assert.ok(
+        STATIONS.every((station) => stationPenetration(station, x, z) <= 0),
+      );
+    }
+  }
+  assert.deepEqual(returned, new Set(ROBOT_KINDS));
+});
+
+test('a King Mode shot disables a robot and it returns as a target after rebooting', () => {
+  const robots = new RobotCrew();
+  const courier = robots.targets[0];
+  const shooter = { ...courier, z: courier.z + 3, id: 1 };
+  const aim = {
+    type: 'shoot',
+    yaw: 0,
+    pitch: Math.atan2(0.75 - EYE_HEIGHT, 3),
+    kingScale: 1,
+  };
+  const { target, path } = traceShot(shooter, aim, robots.targets, obstacles, {
+    stationCount: 1,
+    drops: [],
+  });
+  assert.equal(target, courier.id);
+  assert.ok(path.impact);
+  assert.ok(robots.shoot(target));
+  assert.equal(robots.poses[0].action, 'disabled');
+  assert.ok(!robots.targets.some(({ id }) => id === courier.id));
+  assert.equal(robots.shoot(target), false);
+  robots.step(1, []);
+  assert.ok(!robots.poses.some(({ kind }) => kind === 'courier'));
+  robots.step(7, []);
+  assert.deepEqual(robots.targets[0], courier);
 });
 
 test('the shark never leaves the water, even when players stand on the beach', () => {

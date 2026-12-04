@@ -8,6 +8,7 @@ import {
 } from './post-marks';
 import {
   avatarMesh,
+  robotMesh,
   coatIndex,
   COATS,
   crownMesh,
@@ -16,6 +17,7 @@ import {
 } from './avatar';
 import { boatMesh, type BoatPose } from './boat';
 import { landSharkMesh, type SharkPose } from './land-shark';
+import { ROBOT_KINDS, type RobotPose } from './robots';
 import type { PlanePose } from './flight';
 import type { View } from './movement';
 import type { Avatar } from './presence';
@@ -118,7 +120,10 @@ const worldVertex = `
   void main() {
     vec3 p = point;
     #ifdef AVATAR
-      if (surface >= 4.0) {
+      if (surface >= 6.0) {
+        float swing = avatarStep * (surface == 6.0 ? -1.0 : 1.0);
+        p.z += swing * max(0.0, (1.05 - p.y) * 2.5);
+      } else if (surface >= 4.0) {
         float leg = avatarStep * (surface == 4.0 ? 1.0 : -1.0) * max(0.0, 1.0 - p.y / .6);
         p.z += leg;
         p.y += max(0.0, leg * .42);
@@ -306,6 +311,15 @@ export function createRenderer(canvas: HTMLCanvasElement) {
     return { buffer, count: data.length / 7 };
   }
   const avatarMeshes = COATS.map((_, index) => uploadMesh(avatarMesh(index)));
+  const robotMeshes = new Map(
+    ROBOT_KINDS.map((kind) => {
+      const model = robotMesh(kind);
+      return [
+        kind,
+        { body: uploadMesh(model.body), head: uploadMesh(model.head) },
+      ];
+    }),
+  );
   const crown = uploadMesh(crownMesh());
   const crownPickup = uploadMesh(crownMesh(0));
   const harborBoat = uploadMesh(boatMesh());
@@ -496,6 +510,7 @@ export function createRenderer(canvas: HTMLCanvasElement) {
       boat: BoatPose,
       plane: PlanePose,
       shark: SharkPose | undefined,
+      robots: readonly RobotPose[],
       shots: readonly ShotEffect[],
       photographing = false,
     ) {
@@ -627,6 +642,45 @@ export function createRenderer(canvas: HTMLCanvasElement) {
           mesh(heldGun.buffer, heldGun.count, avatarAttributes);
         }
       }
+      gl.uniform1f(avatarScale, 1);
+      for (const robot of robots) {
+        if (
+          Math.hypot(robot.x - view.x, robot.z - view.z) < 0.55 &&
+          view.y >= robot.y &&
+          view.y <= robot.y + 1.75
+        )
+          continue;
+        const model = robotMeshes.get(robot.kind);
+        if (!model) continue;
+        const sprinting = robot.action === 'sprinting';
+        const walking = robot.action === 'walking' || sprinting;
+        const lean =
+          robot.action === 'sinking'
+            ? (1.25 - robot.y) * 0.8
+            : robot.action === 'disabled'
+              ? 1.25
+              : sprinting || robot.action === 'greeting'
+                ? -0.08
+                : robot.kind === 'dockhand' && robot.action === 'working'
+                  ? 0.11 + Math.sin(time * 3) * 0.06
+                  : 0;
+        gl.uniform2f(avatarPitch, Math.cos(lean), Math.sin(lean));
+        gl.uniform3f(avatarOrigin, robot.x, robot.y, robot.z);
+        gl.uniform2f(avatarRotation, Math.cos(robot.yaw), Math.sin(robot.yaw));
+        const cadence = sprinting ? 27 : robot.kind === 'courier' ? 16 : 10;
+        gl.uniform1f(
+          avatarStep,
+          walking ? Math.sin(time * cadence) * (sprinting ? 0.25 : 0.15) : 0,
+        );
+        mesh(model.body.buffer, model.body.count, avatarAttributes);
+        const headYaw =
+          robot.action === 'sinking' || robot.action === 'disabled'
+            ? robot.yaw
+            : robot.headYaw;
+        gl.uniform2f(avatarRotation, Math.cos(headYaw), Math.sin(headYaw));
+        mesh(model.head.buffer, model.head.count, avatarAttributes);
+      }
+      gl.uniform2f(avatarPitch, 1, 0);
       for (const attr of avatarAttributes) gl.disableVertexAttribArray(attr);
 
       const activeNames = new Set<string>();

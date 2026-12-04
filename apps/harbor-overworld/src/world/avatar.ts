@@ -1,4 +1,5 @@
 import { type Color, Mesh } from './terrain';
+import type { RobotKind } from './robots';
 
 export const COATS: readonly Color[] = [
   [0.21, 0.57, 0.62],
@@ -49,6 +50,40 @@ export function avatarMesh(index: number) {
   mesh.box(-0.175, 0.99, 0.14, 0.35, 0.08, 0.162, boots);
   mesh.box(-0.038, 0.865, 0.285, 0.076, 0.065, 0.009, trim);
   return new Float32Array(mesh.vertices);
+}
+
+export function robotMesh(kind: RobotKind) {
+  const body = new Mesh();
+  const head = new Mesh();
+  const steel: Color = [0.53, 0.62, 0.63];
+  const joint: Color = [0.14, 0.19, 0.22];
+  const accent: Color =
+    kind === 'courier'
+      ? [0.94, 0.58, 0.19]
+      : kind === 'dockhand'
+        ? [0.32, 0.72, 0.75]
+        : [0.71, 0.53, 0.84];
+
+  for (const [index, x] of [-0.21, 0.02].entries()) {
+    body.box(x, 0.13, -0.11, 0.19, 0.46, 0.23, steel, 4 + index);
+    body.box(x - 0.01, 0, -0.175, 0.21, 0.15, 0.3, joint, 4 + index);
+  }
+  body.box(-0.235, 0.56, -0.15, 0.47, 0.57, 0.3, steel);
+  body.box(-0.177, 0.72, -0.171, 0.354, 0.29, 0.025, accent);
+  body.box(-0.088, 0.8, -0.181, 0.176, 0.1, 0.012, joint);
+  body.box(-0.04, 0.828, -0.188, 0.08, 0.045, 0.01, accent, 3);
+  for (const [index, x] of [-0.38, 0.235].entries()) {
+    body.box(x, 0.9, -0.12, 0.145, 0.18, 0.24, accent, 6 + index);
+    body.box(x + 0.01, 0.67, -0.1, 0.125, 0.28, 0.2, joint, 6 + index);
+  }
+  body.box(-0.09, 1.1, -0.085, 0.18, 0.07, 0.17, joint);
+  head.box(-0.175, 1.15, -0.155, 0.35, 0.37, 0.31, steel);
+  head.box(-0.146, 1.265, -0.172, 0.292, 0.136, 0.025, joint);
+  head.box(-0.112, 1.303, -0.18, 0.224, 0.056, 0.01, accent, 3);
+  return {
+    body: new Float32Array(body.vertices),
+    head: new Float32Array(head.vertices),
+  };
 }
 
 export function gunMesh(firstPerson = false) {

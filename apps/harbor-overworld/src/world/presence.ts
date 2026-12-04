@@ -26,6 +26,7 @@ import {
 } from './presence-protocol';
 import type { PlanePose } from './flight';
 import type { SharkPose } from './land-shark';
+import { ROBOT_KINDS, type RobotKind, type RobotPose } from './robots';
 import { isPostMark, POST_MARK_LIMIT, type PostMark } from './post-marks';
 import {
   VEHICLE_KINDS,
@@ -95,6 +96,39 @@ function isPlayerId(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
+function isRobotPose(value: unknown): value is RobotPose {
+  return (
+    isPose(value) &&
+    'kind' in value &&
+    ROBOT_KINDS.some((kind) => kind === value.kind) &&
+    'headYaw' in value &&
+    typeof value.headYaw === 'number' &&
+    Math.abs(value.headYaw) <= Math.PI &&
+    'action' in value &&
+    (value.action === 'walking' ||
+      value.action === 'working' ||
+      value.action === 'greeting' ||
+      value.action === 'yielding' ||
+      value.action === 'sprinting' ||
+      value.action === 'disabled' ||
+      value.action === 'sinking')
+  );
+}
+
+type RobotTrack = { from: RobotPose; to: RobotPose; receivedAt: number };
+
+function interpolateRobot(track: RobotTrack, now: number): RobotPose {
+  return {
+    ...track.to,
+    ...interpolate(track, now),
+    headYaw: interpolateAngle(
+      track.from.headYaw,
+      track.to.headYaw,
+      interpolationProgress(track.receivedAt, now),
+    ),
+  };
+}
+
 function isSlot(value: unknown): value is number {
   return (
     typeof value === 'number' &&
@@ -150,6 +184,7 @@ export function createPresence(
 ) {
   const session = tabSession();
   const tracks = new Map<number, Track>();
+  let robotTracks = new Map<RobotKind, RobotTrack>();
   const vehicleTracks = new Map<VehicleKind, VehicleTrack>();
   let sharkTrack: { from: Pose; to: SharkPose; receivedAt: number } | undefined;
   let socket: WebSocket | undefined;
@@ -366,6 +401,18 @@ export function createPresence(
       )
         return;
       const now = performance.now();
+      const nextRobots = new Map<RobotKind, RobotTrack>();
+      if ('robots' in message && Array.isArray(message.robots)) {
+        for (const to of message.robots.filter(isRobotPose)) {
+          const previous = robotTracks.get(to.kind);
+          nextRobots.set(to.kind, {
+            from: previous ? interpolateRobot(previous, now) : to,
+            to,
+            receivedAt: now,
+          });
+        }
+      }
+      robotTracks = nextRobots;
       if (
         'shark' in message &&
         isPose(message.shark) &&
@@ -522,6 +569,7 @@ export function createPresence(
     clearInterval(sendTimer);
     clearTimeout(reconnectTimer);
     tracks.clear();
+    robotTracks.clear();
     vehicleTracks.clear();
     sharkTrack = undefined;
   }
@@ -562,6 +610,11 @@ export function createPresence(
           inWater: sharkTrack.to.inWater,
           dying: sharkTrack.to.dying,
         };
+    },
+    robots(now: number): RobotPose[] {
+      return [...robotTracks.values()].map((track) =>
+        interpolateRobot(track, now),
+      );
     },
     vehicle(kind: VehicleKind, now: number): Vehicle | undefined {
       const track = vehicleTracks.get(kind);

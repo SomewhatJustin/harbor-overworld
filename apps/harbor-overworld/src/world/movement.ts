@@ -148,7 +148,7 @@ const FOOTPRINT = [
   [0, -0.18],
 ] as const;
 
-function obstaclePenetration(obstacle: Obstacle, x: number, z: number) {
+export function obstaclePenetration(obstacle: Obstacle, x: number, z: number) {
   const dx = Math.abs(x - obstacle.x);
   const dz = Math.abs(z - obstacle.z);
   return 'radius' in obstacle

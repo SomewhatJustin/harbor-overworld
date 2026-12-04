@@ -1,6 +1,7 @@
 import { WALK_SPEED } from './movement.ts';
 import type { Pose } from './presence-protocol.ts';
-import { type Color, ground, inWorld, Mesh, WATER } from './terrain.ts';
+import { rayBox } from './shot-ray.ts';
+import { type Color, DOCK, ground, inWorld, Mesh, WATER } from './terrain.ts';
 
 export const LAND_SHARK_SPEED = WALK_SPEED * 1.5;
 const OCEAN_START = { x: 18.5, z: 29.5 };
@@ -8,6 +9,9 @@ const OCEAN_PATROL = [{ x: 7.5, z: 25.5 }, { x: 20.5, z: 39.5 }, OCEAN_START];
 const SCREAM_SECONDS = 0.9;
 const CONTACT_RADIUS = 1.15;
 const SWIM_HEIGHT = WATER - 0.92;
+// The tail extends 1.79 blocks from the center of the model.
+const DOCK_CLEARANCE = 1.8;
+const DOCK_WAYPOINT_GAP = 0.1;
 const SWIM_TURNS = [
   0,
   Math.PI / 4,
@@ -23,9 +27,41 @@ export type SharkPose = Pose & {
   dying: boolean;
 };
 type Swimmer = { id: number; x: number; y: number; z: number };
+type SwimPoint = Pick<Pose, 'x' | 'z'>;
 
 function inWater(player: Swimmer) {
   return ground(player.x, player.z) < WATER && player.y <= WATER + 0.15;
+}
+
+function crossesDock(from: SwimPoint, to: SwimPoint, padding: number) {
+  return (
+    rayBox(
+      [from.x, WATER, from.z],
+      [to.x - from.x, 0, to.z - from.z],
+      [DOCK.start - padding, 0, DOCK.z - DOCK.halfWidth - padding],
+      [DOCK.end + padding, DOCK.deck, DOCK.z + DOCK.halfWidth + padding],
+      1,
+    ) !== undefined
+  );
+}
+
+function swimGoal(from: SwimPoint, target: SwimPoint) {
+  const edge = DOCK_CLEARANCE + DOCK_WAYPOINT_GAP;
+  const north = DOCK.z - DOCK.halfWidth - edge;
+  const south = DOCK.z + DOCK.halfWidth + edge;
+  const end = DOCK.end + edge;
+  const targetOnNorth = target.z < DOCK.z;
+  const targetSide = targetOnNorth ? north : south;
+  // Approach swimmers near the timber from open water.
+  const goal = crossesDock(target, target, DOCK_CLEARANCE)
+    ? target.x >= DOCK.end
+      ? { x: end, z: target.z }
+      : { x: target.x, z: targetSide }
+    : target;
+  if (!crossesDock(from, goal, DOCK_CLEARANCE)) return goal;
+  const farCorner = { x: end, z: targetSide };
+  if (!crossesDock(from, farCorner, DOCK_CLEARANCE)) return farCorner;
+  return { x: end, z: targetOnNorth ? south : north };
 }
 
 function swimStep(pose: SharkPose, yaw: number, distance: number) {
@@ -38,7 +74,8 @@ function swimStep(pose: SharkPose, yaw: number, distance: number) {
     if (
       inWorld(x, z) &&
       ground(x, z) < WATER &&
-      ground(pose.x + dx / 2, pose.z + dz / 2) < WATER
+      ground(pose.x + dx / 2, pose.z + dz / 2) < WATER &&
+      !crossesDock(pose, { x, z }, DOCK_CLEARANCE)
     ) {
       return { x, z, yaw: Math.atan2(Math.sin(course), Math.cos(course)) };
     }
@@ -87,7 +124,7 @@ export function createLandShark() {
       let target: { x: number; z: number } = patrol;
       let nearest = Infinity;
       for (const player of players) {
-        if (!inWater(player)) continue;
+        if (!inWater(player) || crossesDock(player, player, 0)) continue;
         const distance = Math.hypot(player.x - pose.x, player.z - pose.z);
         if (distance < nearest) {
           target = player;
@@ -95,8 +132,9 @@ export function createLandShark() {
         }
       }
 
-      const dx = target.x - pose.x;
-      const dz = target.z - pose.z;
+      const goal = swimGoal(pose, target);
+      const dx = goal.x - pose.x;
+      const dz = goal.z - pose.z;
       const distance = Math.hypot(dx, dz);
       const stride = Math.min(distance, LAND_SHARK_SPEED * seconds);
       const yaw = distance > 0.01 ? Math.atan2(dx, -dz) : pose.yaw;
@@ -110,13 +148,15 @@ export function createLandShark() {
         inWater: true,
         dying: false,
       };
-      if (target === patrol && distance <= stride)
+      if (target === patrol && goal === patrol && distance <= stride)
         patrolPoint = (patrolPoint + 1) % OCEAN_PATROL.length;
       return players
         .filter(
           (player) =>
             inWater(player) &&
-            Math.hypot(player.x - pose.x, player.z - pose.z) <= CONTACT_RADIUS,
+            Math.hypot(player.x - pose.x, player.z - pose.z) <=
+              CONTACT_RADIUS &&
+            !crossesDock(pose, player, 0),
         )
         .map((player) => player.id);
     },

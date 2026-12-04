@@ -27,6 +27,7 @@ import {
   SHOT_INTERVAL,
   type Shoot,
 } from '../src/world/presence-protocol.ts';
+import { RobotCrew } from '../src/world/robots.ts';
 import {
   ground,
   makeTerrain,
@@ -107,9 +108,15 @@ export function attachPresence(
   let nextId = 1;
   const marks: PostMark[] = [];
   const shark = createLandShark();
+  const robots = new RobotCrew();
   const crown = createCrown(practice ? PRACTICE_CROWN_SITES : undefined);
-  let shotObstacles: readonly Obstacle[] | undefined;
+  let terrainObstacles: readonly Obstacle[] | undefined;
   let practiceTargetIndex = 0;
+
+  function getTerrainObstacles() {
+    terrainObstacles ??= makeTerrain().obstacles;
+    return terrainObstacles;
+  }
 
   function practiceTarget(): Player {
     const { x, z } = PRACTICE_TARGET_SITES[practiceTargetIndex];
@@ -162,16 +169,16 @@ export function attachPresence(
     )
       return;
     client.nextShot = now + SHOT_INTERVAL;
-    shotObstacles ??= makeTerrain().obstacles;
     const players = playersWithPoses();
     if (practice) players.push(practiceTarget());
+    players.push(...robots.targets);
     const { posts } = plots.placements();
     const plot = plots.snapshot();
     const { path, target, sharkHit } = traceShot(
       { ...client.pose, id: client.id },
       aim,
       players,
-      shotObstacles,
+      getTerrainObstacles(),
       {
         day: plot?.day,
         stationCount: plot?.papers.length ?? 0,
@@ -191,6 +198,10 @@ export function attachPresence(
     };
     if (sharkHit) {
       shark.shoot();
+      broadcast(shot);
+      return;
+    }
+    if (robots.shoot(target)) {
       broadcast(shot);
       return;
     }
@@ -404,10 +415,26 @@ export function attachPresence(
     }
 
     if (!clients.size) return;
-    const potentialVictims = playersWithPoses().filter(
+    const currentPlayers = playersWithPoses();
+    const reign = crown.state;
+    const king =
+      'holder' in reign && now < reign.expiresAt
+        ? currentPlayers.find(({ id }) => id === reign.holder)
+        : undefined;
+    const potentialVictims = currentPlayers.filter(
       ({ id }) => !VEHICLE_KINDS.some((kind) => vehicles[kind].driver === id),
     );
-    const victims = shark.step(seconds, potentialVictims);
+    robots.step(
+      PRESENCE_INTERVAL / 1000,
+      potentialVictims,
+      shark.pose,
+      king ? { pose: king, obstacles: getTerrainObstacles() } : undefined,
+    );
+    const victims = shark.step(seconds, [
+      ...potentialVictims,
+      ...robots.targets,
+    ]);
+    robots.eat(victims);
     for (const client of clients.values()) {
       if (client.pose && victims.includes(client.id)) {
         broadcast({
@@ -438,6 +465,7 @@ export function attachPresence(
       players,
       vehicles,
       shark: shark.pose,
+      robots: robots.poses,
       crown:
         'location' in state
           ? state.location

@@ -62,6 +62,7 @@ import {
 import { loadProfile } from '../data/profile';
 import { fetchOnce } from '../data/query';
 import { createRenderer, type FallingPost, facingNotice } from './renderer';
+import { RobotCrew } from './robots';
 import { bindSeaplane } from './seaplane';
 import { SHOT_EFFECT_DURATION, type ShotEffect } from './shot-effects';
 import { traceShot } from './shot-trace';
@@ -162,6 +163,7 @@ const enterButton = element<HTMLButtonElement>('enter-world');
 let sharedCrown: LocalCrown | undefined;
 let soloCrown: ReturnType<typeof createCrown> | undefined;
 let soloShark: ReturnType<typeof createLandShark> | undefined;
+let soloRobots: RobotCrew | undefined;
 let kingMode = false;
 let kingScale: KingScale = DEFAULT_KING_SCALE;
 let nextShot = 0;
@@ -210,6 +212,7 @@ const presence = createPresence(
     roomStatus.textContent = label;
     soloCrown = solo ? createCrown() : undefined;
     soloShark = solo ? createLandShark() : undefined;
+    soloRobots = solo ? new RobotCrew() : undefined;
   },
   updatePlots,
   updatePlacements,
@@ -270,6 +273,7 @@ const controls = createControls({
       king: kingMode ? { size: kingScale, time: kingStatus.textContent } : null,
       crown: crown && 'location' in crown ? crown.location : null,
       shark: soloShark?.pose ?? presence.shark(performance.now()),
+      robots: soloRobots?.poses ?? presence.robots(performance.now()),
       boat: { available: boat.available, aboard: boat.aboard, ...boat.pose },
       plane: {
         available: plane.available,
@@ -1301,10 +1305,10 @@ function shootOnce() {
     !presence.shoot({ yaw: view.yaw, pitch: view.pitch, kingScale }) &&
     soloCrown
   ) {
-    const { path, sharkHit } = traceShot(
+    const { path, target, sharkHit } = traceShot(
       { ...view, y: view.y - EYE_HEIGHT, id: 1 },
       { type: 'shoot', yaw: view.yaw, pitch: view.pitch, kingScale },
-      [],
+      soloRobots?.targets ?? [],
       renderer?.obstacles ?? [],
       {
         day: plotDay(Date.now()),
@@ -1320,6 +1324,7 @@ function shootOnce() {
       },
     );
     if (sharkHit) soloShark?.shoot();
+    else soloRobots?.shoot(target);
     showGunshot(path, true, undefined, sharkHit);
   }
 }
@@ -1690,14 +1695,23 @@ function start() {
     ) {
       player.step(time, dt, movementInput, collisions);
     }
-    if (soloShark) {
+    if (soloShark && soloRobots) {
       const walkers =
         boat.aboard || plane.aboard
           ? []
-          : [{ id: 1, x: view.x, y: view.y - EYE_HEIGHT, z: view.z }];
-      if (soloShark.step(dt, walkers).length) respawnPlayer(undefined, 'shark');
+          : [{ ...view, id: 1, y: view.y - EYE_HEIGHT }];
+      soloRobots.step(
+        dt,
+        walkers,
+        soloShark.pose,
+        kingMode ? { pose: view, obstacles: collisions.obstacles } : undefined,
+      );
+      const victims = soloShark.step(dt, [...walkers, ...soloRobots.targets]);
+      soloRobots.eat(victims);
+      if (victims.includes(1)) respawnPlayer(undefined, 'shark');
     }
     const shark = soloShark?.pose ?? presence.shark(time);
+    const robots = soloRobots?.poses ?? presence.robots(time);
     worldAudio.setSharkInWater(
       entered && shark?.inWater === true && !shark.dying,
     );
@@ -1735,6 +1749,7 @@ function start() {
       boat.pose,
       plane.pose,
       shark,
+      robots,
       shotEffects,
       photographing,
     );
@@ -1784,6 +1799,7 @@ void boot();
 window.addEventListener('pagehide', () => {
   soloCrown = undefined;
   soloShark = undefined;
+  soloRobots = undefined;
 });
 window.setInterval(retryPlacements, 1500);
 document.addEventListener('visibilitychange', () => {
