@@ -3,6 +3,7 @@ import {
   DELIVERY_DURATION_MS,
   DELIVERY_SOURCE,
   deliveryPose,
+  deliveryScale,
 } from './lighthouse-delivery.ts';
 import {
   type CollisionScene,
@@ -207,9 +208,10 @@ export function lighthouseDemoCamera(elapsed: number) {
     Math.min(1, (elapsed - DELIVERY_DURATION_MS + 3_500) / 8_000),
   );
   const following = opening * (1 - landing);
-  const x = post.x + 3.3 + following * 4.7;
-  const y = post.y + 1.45 + following * 2.6;
-  const z = post.z + 3.1 + following * 3;
+  const scale = deliveryScale(elapsed);
+  const x = post.x + 3.3 * scale + following * 4.7;
+  const y = post.y + 1.45 * scale + following * 2.6;
+  const z = post.z + 3.1 * scale + following * 3;
   const targetX = post.x + (robot.x - post.x) * following * 0.48;
   const targetZ = post.z + (robot.z - post.z) * following * 0.48;
   return {
@@ -217,7 +219,10 @@ export function lighthouseDemoCamera(elapsed: number) {
     y,
     z,
     yaw: Math.atan2(targetX - x, z - targetZ),
-    pitch: Math.atan2(post.y + 0.87 - y, Math.hypot(targetX - x, targetZ - z)),
+    pitch: Math.atan2(
+      post.y + 0.87 * scale - y,
+      Math.hypot(targetX - x, targetZ - z),
+    ),
   };
 }
 

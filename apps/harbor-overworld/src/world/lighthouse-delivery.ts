@@ -11,6 +11,25 @@ export const DELIVERY_HOUR_MS = 60 * 60 * 1000;
 export const DELIVERY_DURATION_MS = 48_000;
 export const DELIVERY_ARRIVAL_MS = 45_000;
 const PICKUP_MS = 2_500;
+export const ROOF_POST_SCALE = 4;
+
+function departureProgress(elapsed: number) {
+  return Math.max(
+    0,
+    Math.min(
+      1,
+      (elapsed - DELIVERY_ARRIVAL_MS) /
+        (DELIVERY_DURATION_MS - DELIVERY_ARRIVAL_MS),
+    ),
+  );
+}
+
+// The post unfolds on the roof while the robot flies away.
+export function deliveryScale(elapsed: number) {
+  const t = departureProgress(elapsed);
+  return 1 + (ROOF_POST_SCALE - 1) * t * t * (3 - 2 * t);
+}
+
 export const DELIVERY_SOURCE = {
   ...SOUTH_BEACON,
   y: ground(SOUTH_BEACON.x, SOUTH_BEACON.z) + SOUTH_BEACON_TOP,
@@ -73,14 +92,7 @@ export function deliveryPose(elapsedMs: number) {
   const dx = Math.sin(yaw);
   const dz = -Math.cos(yaw);
   const approach = Math.max(0, Math.min(1, 1 - elapsedMs / PICKUP_MS));
-  const departure = Math.max(
-    0,
-    Math.min(
-      1,
-      (elapsedMs - DELIVERY_ARRIVAL_MS) /
-        (DELIVERY_DURATION_MS - DELIVERY_ARRIVAL_MS),
-    ),
-  );
+  const departure = departureProgress(elapsedMs);
   const robot = {
     x: post.x + dx * (2.55 + departure * 9),
     y:

@@ -7,6 +7,28 @@ export const DROP_BASE = 0.025;
 export const POST_MARK_LIMIT = 96;
 export const MARKS_PER_FACE = 12;
 
+export type FallingPost = {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  start: number;
+  paper: HTMLCanvasElement;
+  scale: number;
+  drawRange: number;
+};
+
+export function visibleDrop(
+  drop: FallingPost,
+  view: { x: number; z: number },
+  time: number,
+) {
+  return (
+    time >= drop.start &&
+    Math.hypot(drop.x - view.x, drop.z - view.z) < drop.drawRange
+  );
+}
+
 type MarkPosition = { u: number; v: number };
 export type PostMark = MarkPosition &
   (

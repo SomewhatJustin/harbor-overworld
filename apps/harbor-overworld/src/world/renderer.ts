@@ -5,6 +5,8 @@ import {
   DROP_HEIGHT,
   MARKS_PER_FACE,
   type PostMark,
+  type FallingPost,
+  visibleDrop,
 } from './post-marks';
 import {
   avatarMesh,
@@ -42,17 +44,7 @@ import {
   WATER,
 } from './terrain';
 
-const DROP_DRAW_RANGE = 40;
 const MAX_FRAMEBUFFER_PIXELS = 3_000_000;
-
-export type FallingPost = {
-  id: string;
-  x: number;
-  y: number;
-  z: number;
-  start: number;
-  paper: HTMLCanvasElement;
-};
 
 const sky = `
   vec3 horizon(vec3 ray) {
@@ -575,11 +567,7 @@ export function createRenderer(canvas: HTMLCanvasElement) {
       for (const attr of worldAttributes) gl.enableVertexAttribArray(attr);
       mesh(terrain, vertices.length / 7, worldAttributes);
       mesh(stations, stationVertices, worldAttributes);
-      if (
-        delivery?.tow &&
-        Math.hypot(delivery.post.x - view.x, delivery.post.z - view.z) <
-          DROP_DRAW_RANGE
-      ) {
+      if (delivery?.tow) {
         const cable = new Mesh();
         const { from: a, to: b } = delivery.tow;
         const dx = b.x - a.x;
@@ -748,10 +736,8 @@ export function createRenderer(canvas: HTMLCanvasElement) {
           nameTextures.delete(key);
         }
       }
-      const visibleDrops = drops.filter(
-        (drop) =>
-          time >= drop.start &&
-          Math.hypot(drop.x - view.x, drop.z - view.z) < DROP_DRAW_RANGE,
+      const visibleDrops = drops.filter((drop) =>
+        visibleDrop(drop, view, time),
       );
       const activeDrops = new Set(visibleDrops.map((drop) => drop.id));
       for (const [key, texture] of dropTextures) {
@@ -908,8 +894,8 @@ export function createRenderer(canvas: HTMLCanvasElement) {
             drop.x,
             drop.z,
             drop.y + DROP_BASE + elevation,
-            DROP_HALF_WIDTH,
-            DROP_HEIGHT,
+            DROP_HALF_WIDTH * drop.scale,
+            DROP_HEIGHT * drop.scale,
           );
         }
         gl.disableVertexAttribArray(noticePoint);

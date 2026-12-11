@@ -3,11 +3,14 @@ import { test } from 'node:test';
 import { fly, parkedPlane } from './flight.ts';
 import { createLandShark, LAND_SHARK_SPEED } from './land-shark.ts';
 import {
+  DELIVERY_ARRIVAL_MS,
   DELIVERY_DURATION_MS,
   DELIVERY_ROOF,
   DELIVERY_SOURCE,
   deliveryPose,
 } from './lighthouse-delivery.ts';
+import { createLighthouseScene } from './lighthouse-scene.ts';
+import { visibleDrop } from './post-marks.ts';
 import { choosePatrol } from './lookout-model.ts';
 import { sharkHitDepth } from './shot-ray.ts';
 import { traceShot } from './shot-trace.ts';
@@ -35,6 +38,36 @@ import {
 } from './terrain.ts';
 
 const { obstacles } = makeTerrain();
+
+test('a fresh login sees the enlarged roof post from spawn and the harbor trail', () => {
+  const scene = createLighthouseScene((post) => ({ post }));
+  const latest = { id: 'delivered' };
+  scene.update({ now: 1000, count: 1, latest, waiting: { id: 'next' } }, 0);
+  const { cards } = scene.frame(100);
+  const roof = cards.find(({ notice }) => notice.post === latest).drop;
+  assert.equal(roof.y, DELIVERY_ROOF.y);
+  for (const view of [SPAWN, { x: 8.5, z: 2.5 }]) {
+    assert.ok(visibleDrop(roof, view, 0.1));
+    assert.equal(visibleDrop({ ...roof, drawRange: 40 }, view, 0.1), false);
+  }
+  assert.equal(roof.scale, 4);
+});
+
+test('the delivered card expands only after landing and stays enlarged in the archive', () => {
+  const scene = createLighthouseScene((post) => ({ post }));
+  const post = { id: 'delivery' };
+  scene.update({ now: 0, count: 0, trip: { startedAt: 0, post } }, 0);
+  const scale = (time) => scene.frame(time).cards[0].drop.scale;
+  assert.equal(scale(DELIVERY_ARRIVAL_MS - 1), 1);
+  assert.equal(scale(DELIVERY_ARRIVAL_MS), 1);
+  assert.equal(scale((DELIVERY_ARRIVAL_MS + DELIVERY_DURATION_MS) / 2), 2.5);
+  assert.equal(scale(DELIVERY_DURATION_MS), 4);
+  scene.update(
+    { now: DELIVERY_DURATION_MS, count: 1, latest: post },
+    DELIVERY_DURATION_MS,
+  );
+  assert.equal(scale(DELIVERY_DURATION_MS + 1), 4);
+});
 
 test('the lighthouse robot tows its post clear of terrain between the two roofs', () => {
   assert.deepEqual(deliveryPose(0).post, DELIVERY_SOURCE);

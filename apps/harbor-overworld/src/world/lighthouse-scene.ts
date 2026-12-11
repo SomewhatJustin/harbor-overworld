@@ -4,9 +4,11 @@ import {
   DELIVERY_ROOF,
   DELIVERY_SOURCE,
   deliveryPose,
-} from './lighthouse-delivery';
+  deliveryScale,
+  ROOF_POST_SCALE,
+} from './lighthouse-delivery.ts';
 import type { PostNotice } from './notice';
-import { DROP_DURATION } from './post-marks';
+import { DROP_DURATION } from './post-marks.ts';
 import type {
   LighthouseArchivePage,
   LighthousePaper,
@@ -17,7 +19,7 @@ export function lighthouseTextureId(notice: PostNotice) {
   return `lighthouse:${notice.post.id}`;
 }
 
-function card(notice: PostNotice, position: typeof DELIVERY_SOURCE) {
+function card(notice: PostNotice, position: typeof DELIVERY_SOURCE, scale = 1) {
   return {
     notice,
     drop: {
@@ -25,6 +27,8 @@ function card(notice: PostNotice, position: typeof DELIVERY_SOURCE) {
       id: lighthouseTextureId(notice),
       paper: notice.canvas,
       start: -DROP_DURATION,
+      drawRange: Infinity,
+      scale,
     },
   };
 }
@@ -118,7 +122,9 @@ export function createLighthouseScene(
       const arrived = !!carried && elapsed >= DELIVERY_ARRIVAL_MS;
       const source =
         waiting && (!motion || elapsed >= 6_000) ? waiting : undefined;
-      const roof = arrived && index === count - 1 ? carried : archived;
+      const landing = arrived && index === count - 1;
+      const roof = landing ? carried : archived;
+      const scale = landing ? deliveryScale(elapsed) : ROOF_POST_SCALE;
       return {
         motion,
         cards: [
@@ -126,7 +132,7 @@ export function createLighthouseScene(
           ...(carried && motion && !arrived
             ? [card(carried, motion.post)]
             : []),
-          ...(roof ? [card(roof, DELIVERY_ROOF)] : []),
+          ...(roof ? [card(roof, DELIVERY_ROOF, scale)] : []),
         ],
       };
     },
@@ -144,6 +150,7 @@ export function lighthouseDemoFrame(notice: PostNotice, elapsed: number) {
       card(
         notice,
         motion?.post ?? (elapsed < 0 ? DELIVERY_SOURCE : DELIVERY_ROOF),
+        deliveryScale(elapsed),
       ),
     ],
   };

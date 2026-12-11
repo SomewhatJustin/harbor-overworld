@@ -42,6 +42,7 @@ import {
   isPostMark,
   nextDropFloor,
   POST_MARK_LIMIT,
+  type FallingPost,
   type PostMark,
 } from './post-marks';
 import { type Avatar, createPresence, type LocalCrown } from './presence';
@@ -67,7 +68,7 @@ import {
 } from './presence-protocol';
 import { loadProfile } from '../data/profile';
 import { fetchOnce } from '../data/query';
-import { createRenderer, type FallingPost, facingNotice } from './renderer';
+import { createRenderer, facingNotice } from './renderer';
 import { RobotCrew } from './robots';
 import { lighthouseDemoCamera } from './scenarios';
 import { bindSeaplane } from './seaplane';
@@ -502,6 +503,8 @@ function showPlacement(
       y,
       z,
       paper: notice.canvas,
+      scale: 1,
+      drawRange: 40,
       start: performance.now() / 1000 - (live ? 0 : DROP_DURATION),
     },
     landedAt,
@@ -670,7 +673,7 @@ function facingPlacement(
   const vz = -Math.cos(camera.yaw);
   const slope = Math.tan(camera.pitch);
   let nearest: PostNotice | undefined;
-  let range = 5;
+  let range = Infinity;
   for (const { drop, notice } of [...worldPosts.values(), ...lighthouseCards]) {
     if (time - drop.start < DROP_DURATION) continue;
     const dx = drop.x - camera.x;
@@ -680,10 +683,10 @@ function facingPlacement(
     const height = camera.y + slope * depth - drop.y - DROP_BASE;
     if (
       depth < 0.15 ||
-      depth >= range ||
-      Math.abs(along) > DROP_HALF_WIDTH ||
+      depth >= Math.min(range, 5 * drop.scale) ||
+      Math.abs(along) > DROP_HALF_WIDTH * drop.scale ||
       height < 0 ||
-      height > DROP_HEIGHT
+      height > DROP_HEIGHT * drop.scale
     )
       continue;
     nearest = notice;
@@ -1791,12 +1794,17 @@ function start() {
       ? lighthouseDemoFrame(lighthouseDemo.notice, demoElapsed)
       : lighthouse.frame(time);
     const media = new Set<PostNotice>();
-    for (const { drop, notice } of delivery.cards)
+    for (const { drop, notice } of delivery.cards) {
+      if (!notice.hasMedia) continue;
+      const dx = drop.x - camera.x;
+      const dz = drop.z - camera.z;
+      // Keep distant photos and GIFs visible without playing them behind us.
       if (
-        notice.hasMedia &&
-        Math.hypot(drop.x - camera.x, drop.z - camera.z) < 40
+        dx * Math.sin(camera.yaw) - dz * Math.cos(camera.yaw) >
+        -DROP_HALF_WIDTH * drop.scale
       )
         media.add(notice);
+    }
     for (const { drop, notice, preview } of worldPosts.values())
       if (
         notice.hasMedia &&
