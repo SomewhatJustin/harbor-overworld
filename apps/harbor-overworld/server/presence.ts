@@ -63,6 +63,7 @@ type Client = {
   pose?: NamedPose;
   updatedAt: number;
   nextPlacement: number;
+  nextLighthouseRead: number;
   nextShot: number;
   spawnRevision: number;
   respawnPending?: Respawn;
@@ -284,6 +285,7 @@ export function attachPresence(
         nextShot: 0,
         spawnRevision: previous?.respawnPending ? previous.spawnRevision : 0,
         respawnPending: previous?.respawnPending,
+        nextLighthouseRead: 0,
       };
       clients.set(session, client);
       if (previous) previous.ws.close(4001, 'Connection replaced');
@@ -319,6 +321,29 @@ export function attachPresence(
               }),
             );
           }
+          return;
+        }
+        if (
+          message &&
+          typeof message === 'object' &&
+          'type' in message &&
+          message.type === 'lighthouse-page' &&
+          'index' in message &&
+          typeof message.index === 'number' &&
+          Number.isSafeInteger(message.index)
+        ) {
+          if (now < client.nextLighthouseRead || ws.bufferedAmount > 16 * 1024)
+            return;
+          client.nextLighthouseRead = now + 150;
+          const post = plots.lighthousePage(message.index);
+          if (post)
+            ws.send(
+              JSON.stringify({
+                type: 'lighthouse-page',
+                index: message.index,
+                post,
+              } satisfies PresenceMessage),
+            );
           return;
         }
         if (client.pose && now - client.updatedAt < PRESENCE_INTERVAL / 2)
@@ -372,6 +397,7 @@ export function attachPresence(
       const { day, posts } = plots.placements();
       const plotState = plots.snapshot();
       if (plotState) ws.send(JSON.stringify(plotState));
+      ws.send(JSON.stringify(plots.lighthouseSnapshot()));
       const activeDrops = new Set<string>();
       for (const post of posts) {
         activeDrops.add(post.id);
@@ -401,6 +427,7 @@ export function attachPresence(
     const now = performance.now();
     const seconds = Math.min(0.2, (now - lastTick) / 1000);
     lastTick = now;
+    plots.advanceLighthouse(Date.now());
     for (const [session, client] of clients) {
       const { ws } = client;
       if (

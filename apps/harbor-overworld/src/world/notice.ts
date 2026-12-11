@@ -1,7 +1,7 @@
-import { toDigestKey, type PolycentricClient } from '@polycentric/js-core';
-import { HARBOR_PRODUCTION_SERVERS } from '../client/client';
+import type { PolycentricClient } from '@polycentric/js-core';
 import { pickImageVariant, type PostData } from '../data/posts';
 import { loadProfile } from '../data/profile';
+import { blobUrls, loadImage, noticeMedia } from './notice-media';
 import { noise } from './terrain';
 
 const WIDTH = 768;
@@ -20,15 +20,10 @@ const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 const CARD_INK = '#262a32';
 const CARD_MUTED = '#5d6576';
 
-type NoticePage =
-  | { kind: 'text'; lines: string[] }
-  | {
-      kind: 'image';
-      urls: string[];
-      image?: HTMLImageElement;
-      requested?: boolean;
-      missing?: boolean;
-    };
+type NoticePage = {
+  lines?: string[];
+  media?: NonNullable<ReturnType<typeof noticeMedia>>;
+};
 
 function wrapText(context: CanvasRenderingContext2D, text: string) {
   context.font = BODY_FONT;
@@ -109,31 +104,6 @@ function makePaper() {
 
 let paper: HTMLCanvasElement | undefined;
 
-function imageUrls(set: PostData['images'][number] | null, width: number) {
-  const digest = pickImageVariant(set, width)?.blob?.digest;
-  if (!digest) return [];
-  const key = toDigestKey(digest);
-  return HARBOR_PRODUCTION_SERVERS.map((server) => `${server}/blob/${key}`);
-}
-
-function loadImage(
-  urls: readonly string[],
-  loaded: (image: HTMLImageElement) => void,
-  missing?: () => void,
-) {
-  const image = new Image();
-  image.crossOrigin = 'anonymous';
-  image.onload = () => loaded(image);
-  let attempt = 0;
-  function next() {
-    const url = urls[attempt++];
-    if (url) image.src = url;
-    else missing?.();
-  }
-  image.onerror = next;
-  next();
-}
-
 function shortIdentity(identity: string) {
   return identity.length > 14
     ? `${identity.slice(0, 6)}…${identity.slice(-6)}`
@@ -154,7 +124,11 @@ export class PostNotice {
   constructor(
     readonly post: PostData,
     private readonly onChange: (notice: PostNotice) => void,
-    private readonly options: { card?: boolean; author?: string } = {},
+    private readonly options: {
+      card?: boolean;
+      author?: string;
+      inlineMedia?: boolean;
+    } = {},
   ) {
     this.canvas.width = TEXTURE_WIDTH;
     this.canvas.height = TEXTURE_HEIGHT;
@@ -170,22 +144,21 @@ export class PostNotice {
         ? DATE.format(created)
         : '';
 
+    const attachments = post.attachments.flatMap((attachment) => {
+      const media = noticeMedia(attachment, WIDTH - 2 * MARGIN);
+      return media ? [media] : [];
+    });
     if (post.content.trim()) {
       const lines = wrapText(context, post.content.trim());
+      if (options.inlineMedia && attachments.length)
+        this.pages.push({ lines: lines.splice(0, 2), media: attachments[0] });
       for (let i = 0; i < lines.length; i += LINES_PER_PAGE) {
-        this.pages.push({
-          kind: 'text',
-          lines: lines.slice(i, i + LINES_PER_PAGE),
-        });
+        this.pages.push({ lines: lines.slice(i, i + LINES_PER_PAGE) });
       }
     }
-    for (const set of post.images) {
-      const urls = imageUrls(set, WIDTH);
-      if (urls.length) this.pages.push({ kind: 'image', urls });
-    }
+    for (const media of attachments) this.pages.push({ media });
     if (this.pages.length === 0) {
       this.pages.push({
-        kind: 'text',
         lines: ['Open the thread to view this post.'],
       });
     }
@@ -196,10 +169,16 @@ export class PostNotice {
     return this.pages.length;
   }
 
+  get hasMedia() {
+    return !!this.pages[this.index].media;
+  }
+
   get description() {
     const page = this.pages[this.index];
-    const content =
-      page.kind === 'text' ? page.lines.join('\n') : 'Attached image';
+    const content = [
+      ...(page.lines ?? []),
+      ...(page.media ? [page.media.label] : []),
+    ].join('\n');
     const reply = this.replyDescription;
     return `${this.author}. ${this.date}. ${reply ? `${reply}. ` : ''}Page ${this.index + 1} of ${this.pageCount}. ${content}`;
   }
@@ -211,16 +190,17 @@ export class PostNotice {
     return `Replying to ${author || 'a Harbor post'}`;
   }
 
-  turn(client: PolycentricClient, backwards = false) {
+  turn(client: PolycentricClient | undefined, backwards = false) {
     if (this.pageCount < 2) return;
+    this.pauseMedia();
     this.index =
       (this.index + (backwards ? -1 : 1) + this.pageCount) % this.pageCount;
     this.loadAssets(client);
     this.changed();
   }
 
-  loadAssets(client: PolycentricClient) {
-    if (!this.authorRequested) {
+  loadAssets(client?: PolycentricClient) {
+    if (client && !this.authorRequested) {
       this.authorRequested = true;
       void loadProfile(client, this.post.identity)
         .then(({ name, avatar }) => {
@@ -229,7 +209,7 @@ export class PostNotice {
             this.changed();
           }
           if (this.options.card && avatar)
-            loadImage(imageUrls(avatar, 64), (image) => {
+            loadImage(blobUrls(pickImageVariant(avatar, 64)?.blob), (image) => {
               this.avatar = image;
               this.changed();
             });
@@ -245,20 +225,14 @@ export class PostNotice {
           })
           .catch(() => undefined);
     }
-    const page = this.pages[this.index];
-    if (page.kind !== 'image' || page.requested) return;
-    page.requested = true;
-    loadImage(
-      page.urls,
-      (image) => {
-        page.image = image;
-        if (this.pages[this.index] === page) this.changed();
-      },
-      () => {
-        page.missing = true;
-        if (this.pages[this.index] === page) this.changed();
-      },
-    );
+  }
+
+  advanceMedia(now: number) {
+    if (this.pages[this.index].media?.advance(now)) this.changed();
+  }
+
+  pauseMedia() {
+    this.pages[this.index].media?.pause();
   }
 
   private changed() {
@@ -351,7 +325,7 @@ export class PostNotice {
     context.fillStyle = this.options.card ? CARD_INK : '#251f16';
     context.font = BODY_FONT;
     const page = this.pages[this.index];
-    if (page.kind === 'text') {
+    if (page.lines) {
       for (const [index, line] of page.lines.entries()) {
         context.fillText(
           line,
@@ -360,27 +334,28 @@ export class PostNotice {
           WIDTH - 2 * MARGIN,
         );
       }
-    } else if (page.image) {
-      const { naturalWidth, naturalHeight } = page.image;
-      const areaHeight = FOOTER - HEADER - 28;
-      const scale = Math.min(
-        (WIDTH - 2 * MARGIN) / naturalWidth,
-        areaHeight / naturalHeight,
-      );
-      const w = naturalWidth * scale;
-      const h = naturalHeight * scale;
+    }
+    const media = page.media;
+    const source = media?.source();
+    const imageTop = HEADER + 14 + (page.lines?.length ?? 0) * LINE_HEIGHT;
+    if (source) {
+      const { width, height, image } = source;
+      const areaHeight = FOOTER - imageTop - 14;
+      const scale = Math.min((WIDTH - 2 * MARGIN) / width, areaHeight / height);
+      const w = width * scale;
+      const h = height * scale;
       context.drawImage(
-        page.image,
+        image,
         (WIDTH - w) / 2,
-        HEADER + 14 + (areaHeight - h) / 2,
+        imageTop + (areaHeight - h) / 2,
         w,
         h,
       );
-    } else {
+    } else if (media) {
       context.fillText(
-        page.missing ? 'Image unavailable' : 'Loading attachment…',
+        media.missing ? 'Attachment unavailable' : 'Loading attachment…',
         MARGIN,
-        HEADER + 44,
+        imageTop + 30,
       );
     }
 

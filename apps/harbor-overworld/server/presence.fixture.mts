@@ -16,12 +16,18 @@ import {
 } from '../../../packages/js-core/src/proto/polycentric/v2/feeds.ts';
 import { SortPostsBy } from '../../../packages/js-core/src/proto/polycentric/v2/search.ts';
 
+export { PostContent, postAttachments } from '../src/data/post-media.ts';
 export { createCrown } from '../src/world/crown.ts';
+export {
+  DELIVERY_DURATION_MS,
+  DELIVERY_HOUR_MS,
+} from '../src/world/lighthouse-delivery.ts';
 export { EYE_HEIGHT, RESPAWN_RADIUS } from '../src/world/movement.ts';
 export { HIT_LINES } from '../src/world/presence-protocol.ts';
 export { ground, SPAWN, WATER } from '../src/world/terrain.ts';
 const author = 'ab'.repeat(32);
 export const resetTime = Date.parse('2026-11-20T09:00:00.000Z');
+export const moderationTime = Date.parse('2026-11-20T11:00:00.000Z');
 
 function makeBundle(
   key: EventKey,
@@ -39,7 +45,13 @@ function makeBundle(
   });
 }
 
-function makePost(signerKey: string, sequence: bigint, application: string) {
+function makePost(
+  signerKey: string,
+  sequence: bigint,
+  application: string,
+  reactionCount?: number,
+  labels: string[] = [],
+) {
   const key = EventKey.create({
     identity: author,
     collection: 2,
@@ -47,10 +59,13 @@ function makePost(signerKey: string, sequence: bigint, application: string) {
     signedBy: { keyType: 1, key: Buffer.from(signerKey, 'hex') },
   });
   const content = Content.create({
-    contentBody: { oneofKind: 'post', post: { text: 'A test post' } },
+    contentBody: { oneofKind: 'post', post: { text: 'A test post', labels } },
   });
   const bundle = makeBundle(key, content, application);
+  if (reactionCount !== undefined)
+    bundle.meta = { reactionCount, emojiReactions: [] };
   return {
+    key,
     sequence,
     bundle,
     id: Buffer.from(EventKey.toBinary(key)).toString('hex'),
@@ -60,8 +75,9 @@ function makePost(signerKey: string, sequence: bigint, application: string) {
 
 export function postFixtures(signerKey: string) {
   return {
-    worldPost: makePost(signerKey, 1n, 'how.justin.harbor-overworld'),
-    regularPost: makePost(signerKey, 2n, 'org.futo.harbor'),
+    worldPost: makePost(signerKey, 1n, 'how.justin.harbor-overworld', 1000),
+    regularPost: makePost(signerKey, 2n, 'org.futo.harbor', 42),
+    olderPost: makePost(signerKey, 3n, 'org.futo.harbor', 12),
   };
 }
 
@@ -97,13 +113,86 @@ function grpcResponse(payload: Uint8Array) {
   );
 }
 
-export function exploreFeedResponse(payload: Uint8Array, postSigner: string) {
+export function exploreFeedResponse(
+  payload: Uint8Array,
+  postSigner: string,
+  moderateWinner = false,
+) {
   const request = GetExploreFeedRequest.fromBinary(payload);
   assert.equal(request.pageParams?.limit, 50);
-  assert.equal(request.sortBy, SortPostsBy.LATEST);
   const next = request.pageParams?.forwardToken;
   if (next) assert.equal(next, 'regular-posts');
-  const { worldPost, regularPost } = postFixtures(postSigner);
+  const { worldPost, regularPost, olderPost } = postFixtures(postSigner);
+  if (request.sortBy === SortPostsBy.TOP) {
+    assert.deepEqual(request.omitLabels, [
+      'hate',
+      'self-harm',
+      'sexually-suggestive',
+      'sexually-explicit',
+      'violence',
+    ]);
+    const moderated = makePost(postSigner, 4n, 'org.futo.harbor', 800);
+    const selfModerated = makePost(postSigner, 5n, 'org.futo.harbor', 900, [
+      'violence',
+    ]);
+    const hint = makeBundle(
+      EventKey.create({ ...moderated.key, collection: 8 }),
+      Content.create({
+        contentBody: {
+          oneofKind: 'labels',
+          labels: {
+            eventKey: moderated.key,
+            labelValues: ['test-moderator-label'],
+          },
+        },
+      }),
+    );
+    return grpcResponse(
+      GetFeedResponse.toBinary(
+        GetFeedResponse.create({
+          // The labeled post is on the first page and its hint arrives later.
+          eventBundles: next
+            ? [regularPost.bundle]
+            : [
+                worldPost.bundle,
+                selfModerated.bundle,
+                moderated.bundle,
+                olderPost.bundle,
+              ],
+          eventHints: next
+            ? [
+                { eventBundle: hint },
+                ...(moderateWinner
+                  ? [
+                      {
+                        eventBundle: makeBundle(
+                          EventKey.create({
+                            ...regularPost.key,
+                            collection: 8,
+                          }),
+                          Content.create({
+                            contentBody: {
+                              oneofKind: 'labels',
+                              labels: {
+                                eventKey: regularPost.key,
+                                labelValues: ['violence'],
+                              },
+                            },
+                          }),
+                        ),
+                      },
+                    ]
+                  : []),
+              ]
+            : [],
+          pageInfo: next
+            ? undefined
+            : { hasNextPage: true, endCursor: 'regular-posts' },
+        }),
+      ),
+    );
+  }
+  assert.equal(request.sortBy, SortPostsBy.LATEST);
   return grpcResponse(
     GetFeedResponse.toBinary(
       GetFeedResponse.create({
@@ -130,7 +219,11 @@ export function mockHarbor(clockFile: string, postSigner: string) {
     const payload = init.body.subarray(5);
     switch (url.pathname.split('/').pop()) {
       case 'GetExploreFeed':
-        return exploreFeedResponse(payload, postSigner);
+        return exploreFeedResponse(
+          payload,
+          postSigner,
+          Date.now() >= moderationTime,
+        );
       case 'GetPost': {
         const request = GetPostRequest.fromBinary(payload);
         const post = [worldPost, regularPost].find(

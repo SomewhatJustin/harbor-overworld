@@ -16,6 +16,7 @@ export function setupPlayground(
   const params = new URLSearchParams(location.search);
   const selected = params.get('scene') ?? '';
   const scenario = scenarioByName(selected);
+  const lighthouseDelivery = selected === 'lighthouse-delivery';
   const autoplay = !!scenario?.segments.length && params.has('replay');
   if (scenario) player.reset(scenarioView(scenario));
 
@@ -44,7 +45,7 @@ export function setupPlayground(
   const replayLink = document.createElement('a');
   replayLink.textContent = 'Replay';
   replayLink.href = sceneUrl(selected, true).href;
-  replayLink.hidden = !scenario?.segments.length;
+  replayLink.hidden = !lighthouseDelivery && !scenario?.segments.length;
   replayLink.addEventListener('click', (event) => {
     event.preventDefault();
     runControl('scene', selected, true);
@@ -69,10 +70,14 @@ export function setupPlayground(
   let replaying = autoplay && !scenario?.king;
   return {
     scene: scenario,
+    lighthouseDelivery,
     sceneNames: Object.keys(scenarios),
     loadScene(name: string, replay: boolean) {
       const target = scenarioByName(name);
-      if ((name && !target) || (replay && !target?.segments.length))
+      if (
+        (name && !target) ||
+        (replay && name !== 'lighthouse-delivery' && !target?.segments.length)
+      )
         return false;
       // Let a CLI command acknowledge the navigation before the tab reconnects.
       window.setTimeout(() => location.assign(sceneUrl(name, replay)), 100);

@@ -17,6 +17,7 @@ import {
 } from './avatar';
 import { boatMesh, type BoatPose } from './boat';
 import { landSharkMesh, type SharkPose } from './land-shark';
+import type { deliveryPose } from './lighthouse-delivery';
 import { ROBOT_KINDS, type RobotPose } from './robots';
 import type { PlanePose } from './flight';
 import type { View } from './movement';
@@ -31,6 +32,7 @@ import {
 } from './shot-effects';
 import {
   ground,
+  Mesh,
   makeNoticeFaces,
   makeStations,
   makeTerrain,
@@ -312,7 +314,7 @@ export function createRenderer(canvas: HTMLCanvasElement) {
   }
   const avatarMeshes = COATS.map((_, index) => uploadMesh(avatarMesh(index)));
   const robotMeshes = new Map(
-    ROBOT_KINDS.map((kind) => {
+    ([...ROBOT_KINDS, 'lighthouse'] as const).map((kind) => {
       const model = robotMesh(kind);
       return [
         kind,
@@ -320,6 +322,7 @@ export function createRenderer(canvas: HTMLCanvasElement) {
       ];
     }),
   );
+  const towBuffer = gl.createBuffer();
   const crown = uploadMesh(crownMesh());
   const crownPickup = uploadMesh(crownMesh(0));
   const harborBoat = uploadMesh(boatMesh());
@@ -512,6 +515,7 @@ export function createRenderer(canvas: HTMLCanvasElement) {
       shark: SharkPose | undefined,
       robots: readonly RobotPose[],
       shots: readonly ShotEffect[],
+      delivery: ReturnType<typeof deliveryPose> | undefined,
       photographing = false,
     ) {
       const gl = context;
@@ -571,6 +575,45 @@ export function createRenderer(canvas: HTMLCanvasElement) {
       for (const attr of worldAttributes) gl.enableVertexAttribArray(attr);
       mesh(terrain, vertices.length / 7, worldAttributes);
       mesh(stations, stationVertices, worldAttributes);
+      if (
+        delivery?.tow &&
+        Math.hypot(delivery.post.x - view.x, delivery.post.z - view.z) <
+          DROP_DRAW_RANGE
+      ) {
+        const cable = new Mesh();
+        const { from: a, to: b } = delivery.tow;
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const halfWidth = 0.038;
+        const crossX = (-dz * halfWidth) / Math.hypot(dx, dz);
+        const crossZ = (dx * halfWidth) / Math.hypot(dx, dz);
+        const color = [0.9, 0.76, 0.43] as const;
+        cable.quad(
+          [a.x + crossX, a.y, a.z + crossZ],
+          [a.x - crossX, a.y, a.z - crossZ],
+          [b.x - crossX, b.y, b.z - crossZ],
+          [b.x + crossX, b.y, b.z + crossZ],
+          color,
+          3,
+        );
+        cable.quad(
+          [a.x, a.y - halfWidth, a.z],
+          [a.x, a.y + halfWidth, a.z],
+          [b.x, b.y + halfWidth, b.z],
+          [b.x, b.y - halfWidth, b.z],
+          color,
+          3,
+        );
+        gl.bindBuffer(gl.ARRAY_BUFFER, towBuffer);
+        gl.bufferData(
+          gl.ARRAY_BUFFER,
+          new Float32Array(cable.vertices),
+          gl.DYNAMIC_DRAW,
+        );
+        gl.disable(gl.CULL_FACE);
+        mesh(towBuffer, cable.vertices.length / 7, worldAttributes);
+        gl.enable(gl.CULL_FACE);
+      }
       for (const attr of worldAttributes) gl.disableVertexAttribArray(attr);
 
       const pickupY = crownLocation
@@ -681,6 +724,17 @@ export function createRenderer(canvas: HTMLCanvasElement) {
         mesh(model.head.buffer, model.head.count, avatarAttributes);
       }
       gl.uniform2f(avatarPitch, 1, 0);
+      if (delivery) {
+        const model = robotMeshes.get('lighthouse');
+        if (model) {
+          const { x, y, z, yaw } = delivery.robot;
+          gl.uniform3f(avatarOrigin, x, y, z);
+          gl.uniform2f(avatarRotation, Math.cos(yaw), Math.sin(yaw));
+          gl.uniform1f(avatarStep, 0);
+          mesh(model.body.buffer, model.body.count, avatarAttributes);
+          mesh(model.head.buffer, model.head.count, avatarAttributes);
+        }
+      }
       for (const attr of avatarAttributes) gl.disableVertexAttribArray(attr);
 
       const activeNames = new Set<string>();

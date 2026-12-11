@@ -1,5 +1,10 @@
 import { SEAPLANE_BOARDING } from './flight.ts';
 import {
+  DELIVERY_DURATION_MS,
+  DELIVERY_SOURCE,
+  deliveryPose,
+} from './lighthouse-delivery.ts';
+import {
   type CollisionScene,
   type createPlayerMovement,
   EYE_HEIGHT,
@@ -36,6 +41,12 @@ const sprint: Scenario = {
 };
 
 export const scenarios = {
+  'lighthouse-delivery': {
+    label: 'Watch the lighthouse post delivery',
+    x: DELIVERY_SOURCE.x,
+    z: DELIVERY_SOURCE.z + 4,
+    segments: [],
+  },
   robots: {
     label: 'Watch the harbor robots',
     x: -3.5,
@@ -186,6 +197,28 @@ export function scenarioView({
   yaw = 0,
 }: Scenario) {
   return { x, y: floor + EYE_HEIGHT, z, yaw, pitch: 0 };
+}
+
+export function lighthouseDemoCamera(elapsed: number) {
+  const { post, robot } = deliveryPose(elapsed);
+  const opening = Math.max(0, Math.min(1, elapsed / 3_500));
+  const landing = Math.max(
+    0,
+    Math.min(1, (elapsed - DELIVERY_DURATION_MS + 3_500) / 8_000),
+  );
+  const following = opening * (1 - landing);
+  const x = post.x + 3.3 + following * 4.7;
+  const y = post.y + 1.45 + following * 2.6;
+  const z = post.z + 3.1 + following * 3;
+  const targetX = post.x + (robot.x - post.x) * following * 0.48;
+  const targetZ = post.z + (robot.z - post.z) * following * 0.48;
+  return {
+    x,
+    y,
+    z,
+    yaw: Math.atan2(targetX - x, z - targetZ),
+    pitch: Math.atan2(post.y + 0.87 - y, Math.hypot(targetX - x, targetZ - z)),
+  };
 }
 
 export function* replayScenario(

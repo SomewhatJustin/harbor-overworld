@@ -203,7 +203,8 @@ export type Obstacle = { x: number; z: number; bottom: number; top: number } & (
   | { halfWidth: number; halfDepth: number }
 );
 
-const LIGHTHOUSE_TOP = 11.1 + 0.56;
+export const LIGHTHOUSE_TOP = 11.1 + 0.56;
+export const SOUTH_BEACON_TOP = 5.11;
 export const STATION_TOP = 3.42 + 0.1;
 
 const grass: Color = [0.38, 0.43, 0.205];
@@ -507,7 +508,7 @@ function addSouthBeacon(mesh: Mesh, obstacles: Obstacle[]) {
     halfWidth: 1.1,
     halfDepth: 1.1,
     bottom: y - 1,
-    top: y + 5.11,
+    top: y + SOUTH_BEACON_TOP,
   });
 }
 

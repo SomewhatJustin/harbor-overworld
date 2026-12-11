@@ -84,10 +84,15 @@ test('standalone Overworld bundle', { timeout: 20000 }, async (t) => {
   });
   const {
     resetTime,
+    moderationTime,
     postFixtures,
     signHeader,
     exploreFeedResponse,
+    PostContent,
+    postAttachments,
     createCrown,
+    DELIVERY_DURATION_MS,
+    DELIVERY_HOUR_MS,
     EYE_HEIGHT,
     RESPAWN_RADIUS,
     HIT_LINES,
@@ -95,7 +100,7 @@ test('standalone Overworld bundle', { timeout: 20000 }, async (t) => {
     SPAWN,
     WATER,
   } = await import(pathToFileURL(fixture));
-  const { worldPost, regularPost } = postFixtures(authorKey.key);
+  const { worldPost, regularPost, olderPost } = postFixtures(authorKey.key);
   await Promise.all([
     copyFile(
       new URL('../dist-presence/server.mjs', import.meta.url),
@@ -151,20 +156,46 @@ test('standalone Overworld bundle', { timeout: 20000 }, async (t) => {
   });
 
   await t.test(
+    'reads photos from old posts and from Harbor’s media field',
+    () => {
+      const images = {
+        images: [
+          {
+            width: 384,
+            height: 256,
+            blob: {
+              mimeType: 'image/png',
+              digest: {
+                type: 1,
+                value: Uint8Array.from({ length: 32 }, () => 1),
+              },
+              size: 1234n,
+            },
+          },
+        ],
+      };
+      for (const post of [
+        { images: [images] },
+        { media: [{ media: { oneofKind: 'imageSet', imageSet: images } }] },
+      ]) {
+        const bytes = PostContent.toBinary(PostContent.create({ post }));
+        assert.deepEqual(postAttachments(bytes), [{ images }]);
+      }
+    },
+  );
+
+  await t.test(
     'loads daily papers through two root-scoped feed origins',
     async (t) => {
-      const feeds = [createServer(), createServer()];
-      const requests = feeds.map(async (feed, index) => {
-        const seen = [];
-        const signal = AbortSignal.timeout(4000);
-        for (let page = 0; page < (index === 0 ? 1 : 2); page++) {
-          const [request, response] = await once(feed, 'request', { signal });
+      const requests = [[], []];
+      const feeds = requests.map((seen, index) =>
+        createServer(async (request, response) => {
           seen.push([request.method, request.url]);
           const chunks = [];
           for await (const chunk of request) chunks.push(chunk);
           if (index === 0) {
             response.writeHead(503).end();
-            break;
+            return;
           }
           const fixture = exploreFeedResponse(
             Buffer.concat(chunks).subarray(5),
@@ -174,11 +205,8 @@ test('standalone Overworld bundle', { timeout: 20000 }, async (t) => {
             'content-type': fixture.headers.get('content-type'),
           });
           response.end(Buffer.from(await fixture.arrayBuffer()));
-        }
-        return seen;
-      });
-      const received = Promise.all(requests);
-      void received.catch(() => {});
+        }),
+      );
       await Promise.all(
         feeds.map(async (feed) => {
           feed.listen(0, '127.0.0.1');
@@ -194,17 +222,19 @@ test('standalone Overworld bundle', { timeout: 20000 }, async (t) => {
             .join(','),
         );
         const viewer = connect(t);
-        const [snapshot, feedRequests] = await Promise.all([
+        const [snapshot] = await Promise.all([
           viewer.until((m) => m.type === 'plots'),
-          received,
+          viewer.until(
+            (m) => m.type === 'lighthouse' && m.waiting?.id === regularPost.id,
+          ),
         ]);
         const expectedRequest = [
           'POST',
           '/polycentric.v2.FeedsService/GetExploreFeed',
         ];
-        assert.deepEqual(feedRequests, [
-          [expectedRequest],
+        assert.deepEqual(requests, [
           [expectedRequest, expectedRequest],
+          Array(4).fill(expectedRequest),
         ]);
         assert.deepEqual(snapshot.papers, [regularPost.paper]);
       } finally {
@@ -711,6 +741,92 @@ test('standalone Overworld bundle', { timeout: 20000 }, async (t) => {
         (m) => m.type === 'players' && m.players.length > 0,
       );
       assert.equal(expiredViewer.received.some(placed), false);
+    },
+  );
+
+  await t.test(
+    'shares one hourly lighthouse trip and keeps the archive across restarts',
+    async (t) => {
+      await stopServer();
+      const archiveFile = join(dir, 'lighthouse-plots.json');
+      const { id, paper } = olderPost;
+      const older = { id, paper };
+      await writeFile(
+        archiveFile,
+        JSON.stringify({ lighthouse: { archive: [older] } }),
+      );
+      await writeFile(clock, String(resetTime - 1));
+      await startServer(archiveFile);
+
+      const staged = (m) =>
+        m.type === 'lighthouse' && m.waiting?.id === regularPost.id;
+      const flying = (m) =>
+        m.type === 'lighthouse' && m.trip?.post.id === regularPost.id;
+      const [viewer, other] = [connect(t), connect(t)];
+      for (const peer of [viewer, other]) {
+        const waiting = await peer.until(staged);
+        assert.equal(waiting.trip, undefined);
+        assert.deepEqual(waiting.latest, older);
+      }
+
+      await writeFile(clock, String(resetTime));
+      const delivery = {
+        startedAt: resetTime,
+        post: { id: regularPost.id, paper: regularPost.paper },
+      };
+      for (const peer of [viewer, other]) {
+        const inFlight = await peer.until(flying);
+        assert.deepEqual(inFlight.trip, delivery);
+        assert.equal(inFlight.waiting, undefined);
+        assert.equal(inFlight.count, 1);
+      }
+
+      await stopServer();
+      await writeFile(clock, String(resetTime + DELIVERY_DURATION_MS - 1));
+      await startServer(archiveFile);
+      const resumed = connect(t);
+      assert.deepEqual((await resumed.until(flying)).trip, delivery);
+      await writeFile(clock, String(resetTime + DELIVERY_DURATION_MS));
+      const delivered = (m) => m.type === 'lighthouse' && m.count === 2;
+      const landed = await resumed.until(delivered);
+      assert.deepEqual(landed.latest, delivery.post);
+      assert.equal(landed.trip, undefined);
+
+      await stopServer();
+      await startServer(archiveFile);
+      const late = connect(t);
+      assert.deepEqual((await late.until(delivered)).latest, delivery.post);
+      late.send({ type: 'lighthouse-page', index: 0 });
+      assert.deepEqual(await late.until((m) => m.type === 'lighthouse-page'), {
+        type: 'lighthouse-page',
+        index: 0,
+        post: older,
+      });
+      const after = late.received.length;
+      await writeFile(clock, String(resetTime + DELIVERY_HOUR_MS));
+      await late.until((m) => m.type === 'players', after);
+      assert.equal(late.received.slice(after).some(flying), false);
+    },
+  );
+
+  await t.test(
+    'rechecks moderation at departure and picks the next eligible post',
+    async (t) => {
+      await stopServer();
+      await writeFile(clock, String(moderationTime - 1));
+      await startServer(join(dir, 'moderated-plots.json'));
+      const viewer = connect(t);
+      await viewer.until(
+        (m) => m.type === 'lighthouse' && m.waiting?.id === regularPost.id,
+      );
+      const cursor = viewer.received.length;
+      await writeFile(clock, String(moderationTime));
+      const { trip } = await viewer.until(
+        (m) => m.type === 'lighthouse' && m.trip,
+        cursor,
+      );
+      assert.equal(trip.startedAt, moderationTime);
+      assert.equal(trip.post.id, olderPost.id);
     },
   );
 });

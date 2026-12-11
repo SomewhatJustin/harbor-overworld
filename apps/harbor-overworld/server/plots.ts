@@ -13,6 +13,8 @@ import { KeyType } from '../../../packages/js-core/src/proto/polycentric/v2/keyp
 import { SortPostsBy } from '../../../packages/js-core/src/proto/polycentric/v2/search.ts';
 import {
   isPlacedPost,
+  type LighthousePaper,
+  type LighthouseSnapshot,
   OVERWORLD_APPLICATION,
   type PlacedPost,
   type Placement,
@@ -22,21 +24,30 @@ import {
   postExpired,
 } from '../src/world/presence-protocol.ts';
 import { STATIONS } from '../src/world/terrain.ts';
+import { createLighthouseDeliveries } from './lighthouse.ts';
 import { verifyProof } from './signature.ts';
 
 const capacity = STATIONS.length;
 const FEED_PAGE_LIMIT = 5;
+// Canonical moderation label values from Harbor's ModerationLabel enum.
+const MODERATION_LABELS = [
+  'hate',
+  'self-harm',
+  'sexually-suggestive',
+  'sexually-explicit',
+  'violence',
+];
 
 function connectFeed(baseUrl: string) {
   const feed = new FeedsServiceClient(
     new GrpcWebFetchTransport({ baseUrl, format: 'binary' }),
   );
-  return (forwardToken?: string) =>
+  return (forwardToken?: string, sortBy = SortPostsBy.LATEST) =>
     feed.getExploreFeed(
       {
         pageParams: { limit: 50, forwardToken },
-        omitLabels: [],
-        sortBy: SortPostsBy.LATEST,
+        omitLabels: sortBy === SortPostsBy.TOP ? MODERATION_LABELS : [],
+        sortBy,
       },
       { timeout: 6000 },
     ).response;
@@ -50,16 +61,23 @@ const feedUrls = configuredFeedUrls?.length
   ? configuredFeedUrls
   : ['https://srv.harbor.social', 'https://srv.polycentric.io'];
 const harborFeeds = feedUrls.map(connectFeed);
+// The public fallback used for noticeboards may serve a different moderator.
+const defaultDeliveryFeeds = configuredFeedUrls?.length
+  ? harborFeeds
+  : harborFeeds.slice(0, 1);
 
-function readCandidates(bundles: EventBundle[], day: string, now: number) {
+function postId(key: EventKey) {
+  return Buffer.from(EventKey.toBinary(key)).toString('hex');
+}
+
+function readCandidates(bundles: EventBundle[], now: number) {
   const posts = [];
   for (const bundle of bundles) {
     if (!bundle.signedEvent || !bundle.serializedContent) continue;
     try {
       const event = Event.fromBinary(bundle.signedEvent.eventBytes);
       const time = Number(event.createdAt ?? 0n);
-      if (!event.key || time <= 0 || time > now || plotDay(time) !== day)
-        continue;
+      if (!event.key || time <= 0 || time > now) continue;
       const { contentBody } = Content.fromBinary(
         bundle.serializedContent.contentBytes,
       );
@@ -67,9 +85,19 @@ function readCandidates(bundles: EventBundle[], day: string, now: number) {
       const paper = EventBundle.toBinary(bundle);
       if (paper.byteLength > 12 * 1024) continue;
       posts.push({
-        id: Buffer.from(EventKey.toBinary(event.key)).toString('hex'),
+        id: postId(event.key),
         application: event.application?.id,
         reply: !!contentBody.post.reply,
+        selfModerated: contentBody.post.labels.some((value) =>
+          MODERATION_LABELS.includes(value),
+        ),
+        reactions:
+          bundle.meta?.reactionCount ??
+          bundle.meta?.emojiReactions.reduce(
+            (total, { count }) => total + count,
+            0,
+          ) ??
+          0,
         time,
         paper: Buffer.from(paper).toString('base64'),
       });
@@ -80,19 +108,72 @@ function readCandidates(bundles: EventBundle[], day: string, now: number) {
   return posts;
 }
 
+async function topDelivery(feed: PlotFeed, used: (id: string) => boolean) {
+  const moderated = new Set<string>();
+  const candidates = new Map<
+    string,
+    ReturnType<typeof readCandidates>[number]
+  >();
+  let cursor: string | undefined;
+  for (let i = 0; i < FEED_PAGE_LIMIT; i++) {
+    const page = await feed(cursor, SortPostsBy.TOP);
+    for (const { eventBundle } of page.eventHints) {
+      const content = eventBundle?.serializedContent?.contentBytes;
+      if (!content) continue;
+      try {
+        const { contentBody } = Content.fromBinary(content);
+        // Explore only returns label events from its configured moderator.
+        if (
+          contentBody.oneofKind === 'labels' &&
+          contentBody.labels.eventKey &&
+          contentBody.labels.labelValues.length
+        )
+          moderated.add(postId(contentBody.labels.eventKey));
+      } catch {
+        // A malformed hint does not describe a moderation label.
+      }
+    }
+    for (const post of readCandidates(page.eventBundles, Date.now())) {
+      if (post.selfModerated) moderated.add(post.id);
+      if (
+        !post.reply &&
+        post.application !== OVERWORLD_APPLICATION &&
+        !used(post.id)
+      )
+        candidates.set(post.id, post);
+    }
+    const next = page.pageInfo?.endCursor;
+    if (!page.pageInfo?.hasNextPage || !next || next === cursor) break;
+    cursor = next;
+  }
+  const winner = [...candidates.values()]
+    .filter(({ id }) => !moderated.has(id))
+    .sort(
+      (a, b) =>
+        b.reactions - a.reactions ||
+        b.time - a.time ||
+        a.id.localeCompare(b.id),
+    )[0];
+  if (winner) return { id: winner.id, paper: winner.paper };
+}
+
 export function createPlots(
   file: string | undefined,
-  broadcast: (snapshot: PlotSnapshot) => void,
+  broadcast: (snapshot: PlotSnapshot | LighthouseSnapshot) => void,
   placed: (day: string, post: PlacedPost) => void,
   feeds = harborFeeds,
 ) {
-  let day = plotDay(Date.now());
+  const startedAt = Date.now();
+  let day = plotDay(startedAt);
   let plots = new Map<string, string>();
   const placements = new Map<string, PlacedPost>();
+  const lighthouse = createLighthouseDeliveries(startedAt);
+  const deliveryFeeds = feeds === harborFeeds ? defaultDeliveryFeeds : feeds;
   let ready = false;
   if (file) {
     try {
       const state = JSON.parse(readFileSync(file, 'utf8'));
+      lighthouse.restore(state.lighthouse);
       if (state.day === day && Array.isArray(state.plots)) {
         plots = new Map(state.plots.slice(0, capacity));
         ready = true;
@@ -127,6 +208,7 @@ export function createPlots(
             day,
             plots: [...plots],
             placements: [...placements.values()],
+            lighthouse: lighthouse.save(),
           }),
         );
         renameSync(`${file}.tmp`, file);
@@ -217,10 +299,11 @@ export function createPlots(
       for (let i = 0; i < FEED_PAGE_LIMIT; i++) {
         const now = Date.now();
         if (day !== current || plotDay(now) !== current) return;
-        for (const post of readCandidates(page.eventBundles, day, now)) {
+        for (const post of readCandidates(page.eventBundles, now)) {
           if (post.reply || post.application === OVERWORLD_APPLICATION)
             continue;
-          if (!plots.has(post.id)) candidates.set(post.id, post);
+          if (plotDay(post.time) === day && !plots.has(post.id))
+            candidates.set(post.id, post);
         }
         const next = page.pageInfo?.endCursor;
         if (
@@ -256,17 +339,65 @@ export function createPlots(
     }
   }
 
+  let selecting: Promise<LighthousePaper | undefined> | undefined;
+  function choosePost(fresh = false): Promise<LighthousePaper | undefined> {
+    if (fresh && selecting)
+      return selecting.catch(() => undefined).then(() => choosePost());
+    selecting ??= (async () => {
+      let failure: unknown;
+      for (const feed of deliveryFeeds) {
+        try {
+          return await topDelivery(feed, lighthouse.has);
+        } catch (error) {
+          failure = error;
+        }
+      }
+      if (failure)
+        console.warn('Could not refresh lighthouse candidates:', failure);
+    })().finally(() => {
+      selecting = undefined;
+    });
+    return selecting;
+  }
+
+  function refreshWaiting() {
+    void choosePost().then((post) => {
+      if (lighthouse.stage(post)) broadcast(lighthouse.snapshot(Date.now()));
+    });
+  }
+
   void poll();
+  refreshWaiting();
   const timer = setInterval(() => void poll(), 12_000);
+  const lighthouseTimer = setInterval(refreshWaiting, 60_000);
   timer.unref();
+  lighthouseTimer.unref();
   return {
     snapshot,
+    lighthouseSnapshot: () => lighthouse.snapshot(Date.now()),
+    lighthousePage: lighthouse.page,
+    advanceLighthouse(now: number) {
+      if (lighthouse.advance(now)) {
+        save();
+        broadcast(lighthouse.snapshot(now));
+      }
+      if (lighthouse.due(now) === undefined) return;
+      void choosePost(true).then((post) => {
+        const changed = lighthouse.stage(post);
+        const started = lighthouse.depart(Date.now());
+        if (started) save();
+        if (changed || started) broadcast(lighthouse.snapshot(Date.now()));
+      });
+    },
     placements() {
       prune();
       reset();
       return { day, posts: placements.values() };
     },
     place,
-    close: () => clearInterval(timer),
+    close() {
+      clearInterval(timer);
+      clearInterval(lighthouseTimer);
+    },
   };
 }

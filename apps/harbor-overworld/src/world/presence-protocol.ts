@@ -163,9 +163,45 @@ export type PlacementUpdate = {
   live?: boolean;
 };
 
+export type LighthousePaper = { id: string; paper: string };
+export type LighthouseTrip = { startedAt: number; post: LighthousePaper };
+export type LighthouseSnapshot = {
+  type: 'lighthouse';
+  now: number;
+  waiting?: LighthousePaper;
+  trip?: LighthouseTrip;
+  latest?: LighthousePaper;
+  count: number;
+};
+export type LighthouseArchivePage = {
+  type: 'lighthouse-page';
+  index: number;
+  post: LighthousePaper;
+};
+
+export function isLighthousePaper(value: unknown): value is LighthousePaper {
+  if (!value || typeof value !== 'object') return false;
+  const { id, paper } = value as Partial<LighthousePaper>;
+  return (
+    typeof id === 'string' &&
+    /^(?:[a-f0-9]{2}){1,200}$/.test(id) &&
+    typeof paper === 'string' &&
+    paper.length > 0 &&
+    paper.length <= 16 * 1024
+  );
+}
+
+export function isLighthouseTrip(value: unknown): value is LighthouseTrip {
+  if (!value || typeof value !== 'object') return false;
+  const { startedAt, post } = value as Partial<LighthouseTrip>;
+  return Number.isSafeInteger(startedAt) && isLighthousePaper(post);
+}
+
 export type PresenceMessage =
   | PlotSnapshot
   | PlacementUpdate
+  | LighthouseSnapshot
+  | LighthouseArchivePage
   | {
       type: 'welcome';
       id: number;

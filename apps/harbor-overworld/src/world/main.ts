@@ -21,6 +21,11 @@ import { createControls, POINTER_DEGREES } from './controls';
 import { createCrown } from './crown';
 import { createWorldAudio } from './world-audio';
 import { createLandShark, type SharkPose } from './land-shark';
+import {
+  createLighthouseScene,
+  lighthouseDemoFrame,
+  lighthouseTextureId,
+} from './lighthouse-scene';
 import { bindMobileControls } from './mobile';
 import {
   createPlayerMovement,
@@ -47,6 +52,7 @@ import {
   isPlacement,
   KING_SCALES,
   type KingScale,
+  type LighthouseSnapshot,
   OVERWORLD_APPLICATION,
   type PlacedPost,
   type Placement,
@@ -63,6 +69,7 @@ import { loadProfile } from '../data/profile';
 import { fetchOnce } from '../data/query';
 import { createRenderer, type FallingPost, facingNotice } from './renderer';
 import { RobotCrew } from './robots';
+import { lighthouseDemoCamera } from './scenarios';
 import { bindSeaplane } from './seaplane';
 import { SHOT_EFFECT_DURATION, type ShotEffect } from './shot-effects';
 import { traceShot } from './shot-trace';
@@ -97,6 +104,8 @@ const welcome = element('welcome');
 const connectIdentity = element('connect-identity');
 const interaction = element('interaction');
 const pageButton = element<HTMLButtonElement>('turn-page');
+const olderDelivery = element<HTMLButtonElement>('older-delivery');
+const newerDelivery = element<HTMLButtonElement>('newer-delivery');
 const likeButton = element<HTMLButtonElement>('like-post');
 const thread = element<HTMLAnchorElement>('thread');
 const noticeDescription = element('notice-description');
@@ -176,6 +185,15 @@ enableSound.addEventListener('click', () => worldAudio.unlock());
 let shotEffects: ShotEffect[] = [];
 let postMarks: PostMark[] = [];
 let lastDriven: VehicleKind | undefined;
+const lighthouse = createLighthouseScene(({ id, paper }) => {
+  const post = decodePaper(paper);
+  if (post?.id === id)
+    return new PostNotice(post, updateNotice, {
+      card: true,
+      inlineMedia: true,
+    });
+});
+let lighthouseDemo: { notice: PostNotice; start: number } | undefined;
 
 function vehicleReport(): VehicleReport | undefined {
   const kind = boat.aboard ? 'boat' : plane.aboard ? 'plane' : lastDriven;
@@ -216,6 +234,8 @@ const presence = createPresence(
   },
   updatePlots,
   updatePlacements,
+  updateLighthouse,
+  (page) => lighthouse.page(page),
   updatePostMarks,
   (crown) => {
     sharedCrown = crown;
@@ -415,6 +435,24 @@ function updatePlots({ day, papers }: { day: string; papers: string[] }) {
     isPlayground ? 'PLAYGROUND' : 'PRODUCTION',
     `${posts.length} live ${posts.length === 1 ? 'post' : 'posts'}`,
   );
+}
+
+function updateLighthouse(snapshot: LighthouseSnapshot) {
+  const now = performance.now();
+  lighthouse.update(snapshot, now);
+  if (!playground?.lighthouseDelivery || lighthouseDemo) return;
+  const entry = snapshot.waiting ?? snapshot.trip?.post ?? snapshot.latest;
+  const post = entry && decodePaper(entry.paper);
+  if (post) {
+    lighthouseDemo = {
+      notice: new PostNotice(post, updateNotice, {
+        card: true,
+        inlineMedia: true,
+        author: 'Harbor Playground',
+      }),
+      start: now + 2200,
+    };
+  }
 }
 
 function isOverworldPost(post: PostData) {
@@ -623,13 +661,17 @@ function publishPlacement(
   retryPlacements();
 }
 
-function facingPlacement(camera: typeof view, time: number) {
+function facingPlacement(
+  camera: typeof view,
+  time: number,
+  lighthouseCards: ReturnType<typeof lighthouse.frame>['cards'],
+) {
   const vx = Math.sin(camera.yaw);
   const vz = -Math.cos(camera.yaw);
   const slope = Math.tan(camera.pitch);
   let nearest: PostNotice | undefined;
   let range = 5;
-  for (const { drop, notice } of worldPosts.values()) {
+  for (const { drop, notice } of [...worldPosts.values(), ...lighthouseCards]) {
     if (time - drop.start < DROP_DURATION) continue;
     const dx = drop.x - camera.x;
     const dz = drop.z - camera.z;
@@ -789,7 +831,12 @@ function updateNotice(notice: PostNotice) {
   if (index >= 0) renderer?.setNotice(index, notice.canvas);
   if (worldPosts.get(notice.post.id)?.notice === notice)
     renderer?.setDrop(notice.post.id, notice.canvas);
-  if (focusedNotice === notice)
+  if (lighthouse.includes(notice) || lighthouseDemo?.notice === notice)
+    renderer?.setDrop(lighthouseTextureId(notice), notice.canvas);
+  if (
+    focusedNotice === notice &&
+    noticeDescription.textContent !== notice.description
+  )
     noticeDescription.textContent = notice.description;
 }
 
@@ -889,7 +936,7 @@ async function toggleLike() {
 }
 
 function turnPage(backwards = false) {
-  if (client && !chatPanel.open) focusedNotice?.turn(client, backwards);
+  if (!chatPanel.open) focusedNotice?.turn(client, backwards);
 }
 
 function replyToNotice() {
@@ -1154,6 +1201,12 @@ kingSizeButton.addEventListener('click', (event) => {
   if (event.detail > 0) kingSizeButton.blur();
 });
 pageButton.addEventListener('click', () => controls.run('page', 'next'));
+olderDelivery.addEventListener('click', () =>
+  lighthouse.browse(-1, presence.lighthousePage),
+);
+newerDelivery.addEventListener('click', () =>
+  lighthouse.browse(1, presence.lighthousePage),
+);
 likeButton.addEventListener('click', () => void controls.run('like'));
 thread.addEventListener('click', (event) => {
   event.preventDefault();
@@ -1563,18 +1616,23 @@ const ticks = Array.from({ length: 24 }, (_, index) => {
   return mark;
 });
 
-function drawHud(avatars: readonly Avatar[] = [], shark?: SharkPose) {
-  const current = `${Math.floor(view.x)} / ${Math.floor(view.z)}`;
+function drawHud(
+  avatars: readonly Avatar[] = [],
+  shark?: SharkPose,
+  position = view,
+  lighthouseCards: ReturnType<typeof lighthouse.frame>['cards'] = [],
+) {
+  const current = `${Math.floor(position.x)} / ${Math.floor(position.z)}`;
   if (coordinates.textContent !== current) coordinates.textContent = current;
-  const bearing = ((((view.yaw * 180) / Math.PI) % 360) + 360) % 360;
+  const bearing = ((((position.yaw * 180) / Math.PI) % 360) + 360) % 360;
   for (const [index, mark] of ticks.entries()) {
     const angle = ((index * 15 - bearing + 540) % 360) - 180;
     mark.style.left = `${119 + angle * 2.55}px`;
     mark.hidden = Math.abs(angle) > 53;
   }
   if (!mapContext) return;
-  const coastX = (view.x - coastChart.x) * coastChart.scale;
-  const coastZ = (view.z - coastChart.z) * coastChart.scale;
+  const coastX = (position.x - coastChart.x) * coastChart.scale;
+  const coastZ = (position.z - coastChart.z) * coastChart.scale;
   const margin = chart === coastChart ? 8 : 14;
   const nearCoast =
     coastX >= margin &&
@@ -1596,6 +1654,7 @@ function drawHud(avatars: readonly Avatar[] = [], shark?: SharkPose) {
       z,
     }));
     for (const { drop } of worldPosts.values()) postLocations.push(drop);
+    for (const { drop } of lighthouseCards) postLocations.push(drop);
     for (const { x, z } of postLocations) {
       mapContext.fillRect(
         Math.round((x - mapX) * mapScale) - 1,
@@ -1635,10 +1694,10 @@ function drawHud(avatars: readonly Avatar[] = [], shark?: SharkPose) {
   }
   mapContext.save();
   mapContext.translate(
-    Math.round((view.x - mapX) * mapScale),
-    Math.round((view.z - mapZ) * mapScale),
+    Math.round((position.x - mapX) * mapScale),
+    Math.round((position.z - mapZ) * mapScale),
   );
-  mapContext.rotate(view.yaw);
+  mapContext.rotate(position.yaw);
   mapContext.beginPath();
   mapContext.moveTo(0, -6);
   mapContext.lineTo(4, 4);
@@ -1667,6 +1726,7 @@ function start() {
   }
   if (!isPlayground) restorePlacements();
   let previous = performance.now();
+  let activeMedia = new Set<PostNotice>();
   function frame(time: number) {
     requestAnimationFrame(frame);
     if (!renderer) return;
@@ -1719,9 +1779,39 @@ function start() {
       entered && shark?.inWater === true && !shark.dying,
     );
     const extraEyeHeight = kingMode ? EYE_HEIGHT * (kingScale - 1) : 0;
-    const camera = plane.aboard
-      ? plane.camera()
-      : { ...view, y: view.y + extraEyeHeight };
+    const demoElapsed = lighthouseDemo
+      ? (time - lighthouseDemo.start) * 2.6
+      : -1;
+    const camera = playground?.lighthouseDelivery
+      ? lighthouseDemoCamera(demoElapsed)
+      : plane.aboard
+        ? plane.camera()
+        : { ...view, y: view.y + extraEyeHeight };
+    const delivery = lighthouseDemo
+      ? lighthouseDemoFrame(lighthouseDemo.notice, demoElapsed)
+      : lighthouse.frame(time);
+    const media = new Set<PostNotice>();
+    for (const { drop, notice } of delivery.cards)
+      if (
+        notice.hasMedia &&
+        Math.hypot(drop.x - camera.x, drop.z - camera.z) < 40
+      )
+        media.add(notice);
+    for (const { drop, notice, preview } of worldPosts.values())
+      if (
+        notice.hasMedia &&
+        (preview || Math.hypot(drop.x - camera.x, drop.z - camera.z) < 24)
+      )
+        media.add(notice);
+    for (const [index, notice] of notices.entries()) {
+      const [x, z] = STATIONS[index];
+      if (notice.hasMedia && Math.hypot(x - camera.x, z - camera.z) < 24)
+        media.add(notice);
+    }
+    for (const notice of activeMedia)
+      if (!media.has(notice)) notice.pauseMedia();
+    activeMedia = media;
+    for (const notice of activeMedia) notice.advanceMedia(time);
     const seconds = time / 1000;
     if (shotEffects.length)
       shotEffects = shotEffects.filter(
@@ -1731,9 +1821,12 @@ function start() {
     const noticeIndex = reading ? facingNotice(camera, notices.length) : -1;
     focusNotice(
       reading
-        ? (facingPlacement(camera, seconds) ?? notices[noticeIndex])
+        ? (facingPlacement(camera, seconds, delivery.cards) ??
+            notices[noticeIndex])
         : undefined,
     );
+    olderDelivery.hidden = !lighthouse.older(focusedNotice);
+    newerDelivery.hidden = !lighthouse.newer(focusedNotice);
     const avatars = presence.avatars(time);
     for (const avatar of avatars) {
       if (avatar.name && avatar.name === avatarName)
@@ -1746,7 +1839,7 @@ function start() {
       camera,
       seconds,
       avatars,
-      [...worldPosts.values()].map(({ drop }) => drop),
+      [...worldPosts.values(), ...delivery.cards].map(({ drop }) => drop),
       crown,
       entered && kingMode && !plane.aboard,
       boat.pose,
@@ -1754,6 +1847,7 @@ function start() {
       shark,
       robots,
       shotEffects,
+      delivery.motion,
       photographing,
     );
     if (photographing) {
@@ -1770,7 +1864,12 @@ function start() {
         report('Could not capture the scene. Try again.');
       }
     }
-    drawHud(avatars, shark);
+    drawHud(
+      avatars,
+      shark,
+      playground?.lighthouseDelivery ? camera : view,
+      delivery.cards,
+    );
   }
   requestAnimationFrame(frame);
 }
@@ -1788,7 +1887,7 @@ async function boot() {
     markNetwork('loading', 'PLAYGROUND', 'Waiting for the sample feed');
   }
   start();
-  if (shouldRejoinWorld()) enter(false);
+  if (playground?.lighthouseDelivery || shouldRejoinWorld()) enter(false);
   if (import.meta.env.DEV && import.meta.env.MODE === 'playground') {
     const { connectControlBridge } = await import('./control-bridge');
     connectControlBridge(controls);

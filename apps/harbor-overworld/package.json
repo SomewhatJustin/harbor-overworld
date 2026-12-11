@@ -17,7 +17,9 @@
   "dependencies": {
     "@polycentric/js-browser": "workspace:*",
     "@polycentric/js-core": "workspace:*",
-    "@polycentric/rs-core-wasm": "workspace:*"
+    "@polycentric/rs-core-wasm": "workspace:*",
+    "@protobuf-ts/runtime": "^2.11.1",
+    "gifuct-js": "^2.1.2"
   },
   "devDependencies": {
     "@protobuf-ts/grpcweb-transport": "^2.11.1",

@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import { controlBridge } from './server/control-bridge.ts';
-import { playgroundFeed } from './server/playground.ts';
+import { playgroundFeed, servePlaygroundMedia } from './server/playground.ts';
 import { attachPresence } from './server/presence.ts';
 
 // rs-core-wasm imports its .wasm as a URL and hands it to the loader. Vite
@@ -28,6 +30,12 @@ const licenseNotices: Plugin = {
   generateBundle() {
     const app = readFileSync(new URL('../LICENSE.md', import.meta.url), 'utf8');
     const sdk = readFileSync(new URL('../../LICENSE', import.meta.url), 'utf8');
+    const gifuct = createRequire(import.meta.url).resolve(
+      'gifuct-js/package.json',
+    );
+    const gifParser = createRequire(gifuct).resolve(
+      'js-binary-schema-parser/package.json',
+    );
     this.emitFile({
       type: 'asset',
       fileName: 'licenses.txt',
@@ -38,14 +46,19 @@ Harbor application license (apps/LICENSE.md)
 ${app}
 Repository and SDK license (LICENSE)
 
-${sdk}`,
+${sdk}
+
+GIF decoder and parser licenses
+
+${[gifuct, gifParser].map((pkg) => readFileSync(join(dirname(pkg), 'LICENSE'), 'utf8')).join('\n\n')}`,
     });
   },
 };
 
 const multiplayer: Plugin = {
   name: 'overworld-multiplayer',
-  configureServer({ httpServer, config }) {
+  configureServer({ httpServer, config, middlewares }) {
+    if (config.mode === 'playground') middlewares.use(servePlaygroundMedia);
     if (httpServer)
       attachPresence(
         httpServer,

@@ -3,6 +3,7 @@
 // dropped when the target is missing.
 import { bytesToHex, hexToBytes, v2 } from '@polycentric/js-core';
 import type { LabelSet, PostLabel } from '@polycentric/rs-core-wasm/web';
+import { postAttachments, type PostAttachment } from './post-media';
 
 export type { LabelSet, PostLabel };
 
@@ -14,7 +15,7 @@ export type PostData = {
   sequence: string;
   content: string;
   createdAt: number;
-  images: v2.ImageSet[];
+  attachments: PostAttachment[];
   links: v2.Link[];
   reply?: { rootId?: string; parentId?: string; parentIdentity?: string };
   quoteId?: string;
@@ -71,6 +72,12 @@ export function decodePostBundle(bundle: v2.EventBundle): PostData | null {
   const { event, signedEvent } = decoded;
   const key = event.key;
   if (!key?.signedBy?.key) return null;
+  let attachments = post.images.map((images): PostAttachment => ({ images }));
+  try {
+    attachments = postAttachments(bundle.serializedContent!.contentBytes);
+  } catch {
+    // Keep the text and legacy images if a new media attachment is malformed.
+  }
 
   return {
     id: eventKeyId(key),
@@ -79,7 +86,7 @@ export function decodePostBundle(bundle: v2.EventBundle): PostData | null {
     sequence: key.sequence.toString(),
     content: post.text,
     createdAt: Number(event.createdAt ?? 0),
-    images: post.images,
+    attachments,
     links: post.links,
     reply: post.reply
       ? {

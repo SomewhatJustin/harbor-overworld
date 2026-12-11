@@ -22,6 +22,13 @@ Follow the trail south from the harbor to loop through the stone arch or
 take the coastal fork to the lookout beacon. Both routes have noticeboard
 sites, and pale crosses on the minimap mark the landmarks.
 
+At the top of every hour, a robot tows the eligible post with the most
+reactions from the small southern lighthouse to the roof of the tall northern
+lighthouse. The room checks the first five pages of Harbor’s Top feed, skips
+moderated posts and previous deliveries, and saves each delivery alongside
+its noticeboards. Photos and GIFs appear on the card. Look at the post on the
+northern roof to browse older deliveries.
+
 The seaplane is moored on the other side of the dock. Press **G** or tap
 **Board seaplane**. Hold **W** and **↑** to take off, use **A/D** to turn,
 and use **↓** to pitch down. Release the yoke to hold your angle, or keep
@@ -91,6 +98,8 @@ Open `/?scene=shooting` to practice. The playground puts the crown just
 ahead of spawn and a practice target farther down the trail.
 
 Open `/?scene=seaplane` to start beside the parked seaplane.
+
+Open `/?scene=lighthouse-delivery` to watch a sample post make the trip.
 
 ```sh
 pnpm --filter harbor-overworld test:movement

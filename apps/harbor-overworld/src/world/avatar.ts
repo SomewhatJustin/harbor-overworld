@@ -52,17 +52,19 @@ export function avatarMesh(index: number) {
   return new Float32Array(mesh.vertices);
 }
 
-export function robotMesh(kind: RobotKind) {
+export function robotMesh(kind: RobotKind | 'lighthouse') {
   const body = new Mesh();
   const head = new Mesh();
   const steel: Color = [0.53, 0.62, 0.63];
   const joint: Color = [0.14, 0.19, 0.22];
   const accent: Color =
-    kind === 'courier'
-      ? [0.94, 0.58, 0.19]
-      : kind === 'dockhand'
-        ? [0.32, 0.72, 0.75]
-        : [0.71, 0.53, 0.84];
+    kind === 'lighthouse'
+      ? [0.45, 0.91, 0.41]
+      : kind === 'courier'
+        ? [0.94, 0.58, 0.19]
+        : kind === 'dockhand'
+          ? [0.32, 0.72, 0.75]
+          : [0.71, 0.53, 0.84];
 
   for (const [index, x] of [-0.21, 0.02].entries()) {
     body.box(x, 0.13, -0.11, 0.19, 0.46, 0.23, steel, 4 + index);
@@ -80,6 +82,15 @@ export function robotMesh(kind: RobotKind) {
   head.box(-0.175, 1.15, -0.155, 0.35, 0.37, 0.31, steel);
   head.box(-0.146, 1.265, -0.172, 0.292, 0.136, 0.025, joint);
   head.box(-0.112, 1.303, -0.18, 0.224, 0.056, 0.01, accent, 3);
+  if (kind === 'lighthouse') {
+    body.box(-0.35, 0.74, 0.15, 0.7, 0.39, 0.25, joint);
+    for (const x of [-0.52, 0.27]) {
+      body.box(x, 0.56, 0.16, 0.25, 0.59, 0.28, steel);
+      body.box(x + 0.045, 0.51, 0.19, 0.16, 0.08, 0.23, accent, 3);
+      body.box(x + 0.02, 0.84, 0.421, 0.21, 0.11, 0.025, accent, 3);
+    }
+    body.box(-0.08, 0.79, 0.39, 0.16, 0.14, 0.13, accent);
+  }
   return {
     body: new Float32Array(body.vertices),
     head: new Float32Array(head.vertices),

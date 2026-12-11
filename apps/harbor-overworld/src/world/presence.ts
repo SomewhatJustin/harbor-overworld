@@ -4,6 +4,10 @@ import {
   displayName,
   HIT_LINES,
   isPose,
+  isLighthousePaper,
+  isLighthouseTrip,
+  type LighthouseArchivePage,
+  type LighthouseSnapshot,
   isVehiclePose,
   isShotPath,
   isPlacedPost,
@@ -169,6 +173,8 @@ export function createPresence(
   onStatus: (label: string, solo: boolean) => void,
   onPlots: (snapshot: PlotSnapshot) => void,
   onPlacements: (update: PlacementUpdate) => void,
+  onLighthouse: (snapshot: LighthouseSnapshot) => void,
+  onLighthousePage: (page: LighthouseArchivePage) => void,
   onPostMarks: (marks: PostMark[]) => void,
   onCrown: (crown: LocalCrown | undefined) => void,
   onGunshot: (
@@ -394,6 +400,51 @@ export function createPresence(
       }
 
       if (
+        message.type === 'lighthouse' &&
+        'now' in message &&
+        typeof message.now === 'number' &&
+        Number.isSafeInteger(message.now) &&
+        'count' in message &&
+        typeof message.count === 'number' &&
+        Number.isSafeInteger(message.count) &&
+        message.count >= 0
+      ) {
+        onLighthouse({
+          type: 'lighthouse',
+          now: message.now,
+          count: message.count,
+          waiting:
+            'waiting' in message && isLighthousePaper(message.waiting)
+              ? message.waiting
+              : undefined,
+          trip:
+            'trip' in message && isLighthouseTrip(message.trip)
+              ? message.trip
+              : undefined,
+          latest:
+            'latest' in message && isLighthousePaper(message.latest)
+              ? message.latest
+              : undefined,
+        });
+        return;
+      }
+      if (
+        message.type === 'lighthouse-page' &&
+        'index' in message &&
+        typeof message.index === 'number' &&
+        Number.isSafeInteger(message.index) &&
+        'post' in message &&
+        isLighthousePaper(message.post)
+      ) {
+        onLighthousePage({
+          type: 'lighthouse-page',
+          index: message.index,
+          post: message.post,
+        });
+        return;
+      }
+
+      if (
         id === undefined ||
         message.type !== 'players' ||
         !('players' in message) ||
@@ -595,6 +646,12 @@ export function createPresence(
       if (id === undefined || socket?.readyState !== WebSocket.OPEN)
         return false;
       socket.send(JSON.stringify(placement));
+      return true;
+    },
+    lighthousePage(index: number) {
+      if (id === undefined || socket?.readyState !== WebSocket.OPEN)
+        return false;
+      socket.send(JSON.stringify({ type: 'lighthouse-page', index }));
       return true;
     },
     join() {

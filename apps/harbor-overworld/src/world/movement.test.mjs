@@ -2,6 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fly, parkedPlane } from './flight.ts';
 import { createLandShark, LAND_SHARK_SPEED } from './land-shark.ts';
+import {
+  DELIVERY_DURATION_MS,
+  DELIVERY_ROOF,
+  DELIVERY_SOURCE,
+  deliveryPose,
+} from './lighthouse-delivery.ts';
 import { choosePatrol } from './lookout-model.ts';
 import { sharkHitDepth } from './shot-ray.ts';
 import { traceShot } from './shot-trace.ts';
@@ -29,6 +35,29 @@ import {
 } from './terrain.ts';
 
 const { obstacles } = makeTerrain();
+
+test('the lighthouse robot tows its post clear of terrain between the two roofs', () => {
+  assert.deepEqual(deliveryPose(0).post, DELIVERY_SOURCE);
+  assert.deepEqual(deliveryPose(DELIVERY_DURATION_MS).post, DELIVERY_ROOF);
+  for (let elapsed = 0; elapsed <= DELIVERY_DURATION_MS; elapsed += 40) {
+    const { post, robot } = deliveryPose(elapsed);
+    assert.ok(Math.hypot(post.x - robot.x, post.z - robot.z) > 2);
+    for (const { x, y, z } of [post, robot]) {
+      assert.ok(y > ground(x, z));
+      for (const obstacle of obstacles) {
+        if (y >= obstacle.top - 0.001 || y < obstacle.bottom) continue;
+        const dx = Math.abs(x - obstacle.x);
+        const dz = Math.abs(z - obstacle.z);
+        assert.ok(
+          'radius' in obstacle
+            ? Math.hypot(dx, dz) >= obstacle.radius
+            : dx >= obstacle.halfWidth || dz >= obstacle.halfDepth,
+          `route intersects an obstacle at ${x}, ${y}, ${z}`,
+        );
+      }
+    }
+  }
+});
 
 function replay(scenario) {
   const player = createPlayerMovement(scenarioView(scenario));
