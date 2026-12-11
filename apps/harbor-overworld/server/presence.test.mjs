@@ -812,15 +812,23 @@ test('standalone Overworld bundle', { timeout: 20000 }, async (t) => {
   );
 
   await t.test(
-    'rechecks moderation at departure and picks the next eligible post',
+    'previews the top post only in the last five minutes and rechecks moderation at departure',
     async (t) => {
       await stopServer();
-      await writeFile(clock, String(moderationTime - 1));
+      const previewTime = moderationTime - 5 * 60_000;
+      await writeFile(clock, String(previewTime - 1));
       await startServer(join(dir, 'moderated-plots.json'));
       const viewer = connect(t);
-      await viewer.until(
-        (m) => m.type === 'lighthouse' && m.waiting?.id === regularPost.id,
-      );
+      const staged = (m) =>
+        m.type === 'lighthouse' && m.waiting?.id === regularPost.id;
+      await viewer.until((m) => m.type === 'players');
+      assert.equal(viewer.received.some(staged), false);
+
+      await writeFile(clock, String(previewTime));
+      assert.equal((await viewer.until(staged)).now, previewTime);
+      await writeFile(clock, String(moderationTime - 1));
+      const late = connect(t);
+      assert.equal((await late.until(staged)).now, moderationTime - 1);
       const cursor = viewer.received.length;
       await writeFile(clock, String(moderationTime));
       const { trip } = await viewer.until(
@@ -829,6 +837,13 @@ test('standalone Overworld bundle', { timeout: 20000 }, async (t) => {
       );
       assert.equal(trip.startedAt, moderationTime);
       assert.equal(trip.post.id, olderPost.id);
+      await writeFile(clock, String(moderationTime + DELIVERY_DURATION_MS));
+      const landed = await viewer.until(
+        (m) => m.type === 'lighthouse' && m.latest?.id === olderPost.id,
+        cursor,
+      );
+      assert.equal(landed.waiting, undefined);
+      assert.equal(landed.trip, undefined);
     },
   );
 
@@ -856,15 +871,18 @@ test('standalone Overworld bundle', { timeout: 20000 }, async (t) => {
       await startServer(archiveFile, undefined, 'first-deploy.mjs');
       const restarted = connect(t);
       const afterRestart = await restarted.until(
-        (m) =>
-          m.type === 'lighthouse' &&
-          m.count === 1 &&
-          m.waiting?.id === olderPost.id,
+        (m) => m.type === 'lighthouse' && m.count === 1,
       );
+      assert.equal(afterRestart.latest.id, regularPost.id);
+      assert.equal(afterRestart.waiting, undefined);
       assert.equal(afterRestart.trip, undefined);
       const cursor = restarted.received.length;
       await restarted.until((m) => m.type === 'players', cursor);
       assert.equal(restarted.received.slice(cursor).some(flying), false);
+      assert.equal(
+        restarted.received.some((m) => m.waiting),
+        false,
+      );
 
       await stopServer();
       const nextLaunch = launchTime + 2 * 60_000;

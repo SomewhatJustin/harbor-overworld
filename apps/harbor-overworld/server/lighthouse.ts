@@ -10,13 +10,19 @@ import {
   type LighthouseTrip,
 } from '../src/world/presence-protocol.ts';
 
-export function createLighthouseDeliveries(now: number) {
+const PREVIEW_MS = 5 * 60_000;
+
+export function createLighthouseDeliveries(now: number, practice = false) {
   const archive: LighthousePaper[] = [];
   const delivered = new Set<string>();
   let waiting: LighthousePaper | undefined;
   let trip: LighthouseTrip | undefined;
   let lastDeployment: string | undefined;
   let nextHour = (Math.floor(now / DELIVERY_HOUR_MS) + 1) * DELIVERY_HOUR_MS;
+
+  function previewOpen(now: number) {
+    return practice || (now >= nextHour - PREVIEW_MS && now < nextHour);
+  }
 
   function has(id: string) {
     return trip?.post.id === id || delivered.has(id);
@@ -29,6 +35,7 @@ export function createLighthouseDeliveries(now: number) {
 
   return {
     has,
+    previewOpen,
     get inFlight() {
       return !!trip;
     },
@@ -65,7 +72,7 @@ export function createLighthouseDeliveries(now: number) {
       return {
         type: 'lighthouse',
         now,
-        waiting,
+        waiting: previewOpen(now) ? waiting : undefined,
         trip,
         latest: archive.at(-1),
         count: archive.length,

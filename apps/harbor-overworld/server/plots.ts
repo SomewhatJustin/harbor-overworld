@@ -164,12 +164,13 @@ export function createPlots(
   broadcast: (snapshot: PlotSnapshot | LighthouseSnapshot) => void,
   placed: (day: string, post: PlacedPost) => void,
   feeds = harborFeeds,
+  practice = false,
 ) {
   const startedAt = Date.now();
   let day = plotDay(startedAt);
   let plots = new Map<string, string>();
   const placements = new Map<string, PlacedPost>();
-  const lighthouse = createLighthouseDeliveries(startedAt);
+  const lighthouse = createLighthouseDeliveries(startedAt, practice);
   const deliveryFeeds = feeds === harborFeeds ? defaultDeliveryFeeds : feeds;
   let ready = false;
   if (file) {
@@ -363,21 +364,25 @@ export function createPlots(
     return selecting;
   }
 
-  function refreshWaiting() {
+  let startingCeremony = false;
+  let nextDeploymentAttempt = startedAt;
+  let nextPreviewRefresh = startedAt;
+
+  function refreshWaiting(now: number) {
+    if (now < nextPreviewRefresh || !lighthouse.previewOpen(now)) return;
+    nextPreviewRefresh = now + 60_000;
     void choosePost().then((selection) => {
+      const receivedAt = Date.now();
+      // The hour may have turned during the feed request.
+      if (startingCeremony || !lighthouse.previewOpen(receivedAt)) return;
       if (lighthouse.stage(selection?.post))
-        broadcast(lighthouse.snapshot(Date.now()));
+        broadcast(lighthouse.snapshot(receivedAt));
     });
   }
 
-  let startingCeremony = false;
-  let nextDeploymentAttempt = startedAt;
   void poll();
-  refreshWaiting();
   const timer = setInterval(() => void poll(), 12_000);
-  const lighthouseTimer = setInterval(refreshWaiting, 60_000);
   timer.unref();
-  lighthouseTimer.unref();
   return {
     snapshot,
     lighthouseSnapshot: () => lighthouse.snapshot(Date.now()),
@@ -390,7 +395,10 @@ export function createPlots(
       const hourly = lighthouse.due(now) !== undefined;
       if (startingCeremony || lighthouse.inFlight) return;
       const deployment = lighthouse.needsDeployment(BUILD_COMMIT);
-      if (!hourly && (!deployment || now < nextDeploymentAttempt)) return;
+      if (!hourly && (!deployment || now < nextDeploymentAttempt)) {
+        refreshWaiting(now);
+        return;
+      }
       if (deployment) nextDeploymentAttempt = now + DEPLOYMENT_RETRY_MS;
       startingCeremony = true;
       void choosePost(hourly)
@@ -415,7 +423,6 @@ export function createPlots(
     place,
     close() {
       clearInterval(timer);
-      clearInterval(lighthouseTimer);
     },
   };
 }

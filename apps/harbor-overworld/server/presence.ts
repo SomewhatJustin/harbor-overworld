@@ -144,6 +144,7 @@ export function attachPresence(
       broadcast({ type: 'placements', day, posts: [post], live: true });
     },
     feed ? [feed] : undefined,
+    practice,
   );
 
   function playersWithPoses(): Player[] {
