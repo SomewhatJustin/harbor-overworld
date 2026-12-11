@@ -22,12 +22,12 @@ Follow the trail south from the harbor to loop through the stone arch or
 take the coastal fork to the lookout beacon. Both routes have noticeboard
 sites, and pale crosses on the minimap mark the landmarks.
 
-At the top of every hour, a robot tows the eligible post with the most
-reactions from the small southern lighthouse to the roof of the tall northern
-lighthouse. The room checks the first five pages of Harbor’s Top feed, skips
-moderated posts and previous deliveries, and saves each delivery alongside
-its noticeboards. Photos and GIFs appear on the card. Look at the post on the
-northern roof to browse older deliveries.
+At the top of every hour and when a new build goes live, a robot tows the
+eligible post with the most reactions from the small southern lighthouse to the
+roof of the tall northern lighthouse. The room checks the first five pages of
+Harbor’s Top feed, skips moderated posts and previous deliveries, and saves
+each delivery alongside its noticeboards. Photos and GIFs appear on the card.
+Look at the post on the northern roof to browse older deliveries.
 
 The seaplane is moored on the other side of the dock. Press **G** or tap
 **Board seaplane**. Hold **W** and **↑** to take off, use **A/D** to turn,

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +11,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import WebSocket from 'ws';
+import { buildPresence } from './build.mjs';
 
 const origin = 'http://127.0.0.1:8080';
 
@@ -68,6 +69,8 @@ test('standalone Overworld bundle', { timeout: 20000 }, async (t) => {
   const preload = join(dir, 'preload.mjs');
   const otherKey = keyPair();
   const authorKey = keyPair();
+  const firstCommit = 'a'.repeat(40);
+  const secondCommit = 'b'.repeat(40);
   let stopServer;
   t.after(async () => {
     await stopServer?.();
@@ -102,10 +105,9 @@ test('standalone Overworld bundle', { timeout: 20000 }, async (t) => {
   } = await import(pathToFileURL(fixture));
   const { worldPost, regularPost, olderPost } = postFixtures(authorKey.key);
   await Promise.all([
-    copyFile(
-      new URL('../dist-presence/server.mjs', import.meta.url),
-      join(dir, 'server.mjs'),
-    ),
+    buildPresence(join(dir, 'server.mjs'), ''),
+    buildPresence(join(dir, 'first-deploy.mjs'), firstCommit),
+    buildPresence(join(dir, 'second-deploy.mjs'), secondCommit),
     writeFile(clock, String(resetTime - 1)),
     writeFile(
       preload,
@@ -113,20 +115,20 @@ test('standalone Overworld bundle', { timeout: 20000 }, async (t) => {
     ),
   ]);
 
-  async function startServer(plotsFile = plots, feedBaseUrls) {
-    const server = spawn(
-      process.execPath,
-      ['--import', preload, 'server.mjs'],
-      {
-        cwd: dir,
-        env: {
-          ...process.env,
-          OVERWORLD_PLOTS_FILE: plotsFile,
-          OVERWORLD_FEED_BASE_URLS: feedBaseUrls,
-        },
-        stdio: ['ignore', 'pipe', 'inherit'],
+  async function startServer(
+    plotsFile = plots,
+    feedBaseUrls,
+    bundle = 'server.mjs',
+  ) {
+    const server = spawn(process.execPath, ['--import', preload, bundle], {
+      cwd: dir,
+      env: {
+        ...process.env,
+        OVERWORLD_PLOTS_FILE: plotsFile,
+        OVERWORLD_FEED_BASE_URLS: feedBaseUrls,
       },
-    );
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
     const exited = once(server, 'exit');
     stopServer = async () => {
       server.kill();
@@ -827,6 +829,56 @@ test('standalone Overworld bundle', { timeout: 20000 }, async (t) => {
       );
       assert.equal(trip.startedAt, moderationTime);
       assert.equal(trip.post.id, olderPost.id);
+    },
+  );
+
+  await t.test(
+    'starts a ceremony off the hour for each new build and skips restarts of the same build',
+    async (t) => {
+      await stopServer();
+      const archiveFile = join(dir, 'deploy-plots.json');
+      const launchTime = resetTime + 5 * 60_000;
+      const flying = (m) => m.type === 'lighthouse' && m.trip;
+      await writeFile(clock, String(launchTime));
+      await startServer(archiveFile, undefined, 'first-deploy.mjs');
+      const first = connect(t);
+      assert.equal(
+        (await first.until((m) => m.type === 'welcome')).commit,
+        firstCommit,
+      );
+      assert.deepEqual((await first.until(flying)).trip, {
+        startedAt: launchTime,
+        post: { id: regularPost.id, paper: regularPost.paper },
+      });
+
+      await stopServer();
+      await writeFile(clock, String(launchTime + DELIVERY_DURATION_MS + 1));
+      await startServer(archiveFile, undefined, 'first-deploy.mjs');
+      const restarted = connect(t);
+      const afterRestart = await restarted.until(
+        (m) =>
+          m.type === 'lighthouse' &&
+          m.count === 1 &&
+          m.waiting?.id === olderPost.id,
+      );
+      assert.equal(afterRestart.trip, undefined);
+      const cursor = restarted.received.length;
+      await restarted.until((m) => m.type === 'players', cursor);
+      assert.equal(restarted.received.slice(cursor).some(flying), false);
+
+      await stopServer();
+      const nextLaunch = launchTime + 2 * 60_000;
+      await writeFile(clock, String(nextLaunch));
+      await startServer(archiveFile, undefined, 'second-deploy.mjs');
+      const second = connect(t);
+      assert.equal(
+        (await second.until((m) => m.type === 'welcome')).commit,
+        secondCommit,
+      );
+      assert.deepEqual((await second.until(flying)).trip, {
+        startedAt: nextLaunch,
+        post: { id: olderPost.id, paper: olderPost.paper },
+      });
     },
   );
 });

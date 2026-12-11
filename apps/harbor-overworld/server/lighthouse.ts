@@ -15,6 +15,7 @@ export function createLighthouseDeliveries(now: number) {
   const delivered = new Set<string>();
   let waiting: LighthousePaper | undefined;
   let trip: LighthouseTrip | undefined;
+  let lastDeployment: string | undefined;
   let nextHour = (Math.floor(now / DELIVERY_HOUR_MS) + 1) * DELIVERY_HOUR_MS;
 
   function has(id: string) {
@@ -28,6 +29,15 @@ export function createLighthouseDeliveries(now: number) {
 
   return {
     has,
+    get inFlight() {
+      return !!trip;
+    },
+    needsDeployment(commit: string) {
+      return !!commit && commit !== lastDeployment;
+    },
+    markDeployment(commit: string) {
+      lastDeployment = commit;
+    },
     stage(post: LighthousePaper | undefined) {
       if (waiting?.id === post?.id || (post && has(post.id))) return false;
       waiting = post;
@@ -65,10 +75,12 @@ export function createLighthouseDeliveries(now: number) {
       return archive[index];
     },
     save() {
-      return { archive, trip };
+      return { archive, trip, lastDeployment };
     },
     restore(value: unknown) {
       if (!value || typeof value !== 'object') return;
+      if ('lastDeployment' in value && typeof value.lastDeployment === 'string')
+        lastDeployment = value.lastDeployment;
       if ('archive' in value && Array.isArray(value.archive)) {
         for (const post of value.archive)
           if (isLighthousePaper(post) && !has(post.id)) finish(post);

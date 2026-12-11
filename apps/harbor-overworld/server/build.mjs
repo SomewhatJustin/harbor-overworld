@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 
 const require = createRequire(import.meta.url);
@@ -26,20 +27,28 @@ const licenses = await Promise.all(
       `/* ${name} license:\n${await readFile(file, 'utf8')}*/`,
   ),
 );
-await build({
-  entryPoints: ['server/main.ts'],
-  outfile: 'dist-presence/server.mjs',
-  bundle: true,
-  platform: 'node',
-  target: 'node22',
-  format: 'esm',
-  // ws is CommonJS and requires Node built-ins. Use its pure JS implementation.
-  banner: {
-    js: `${licenses.join('\n')}\nimport { createRequire } from 'node:module'; const require = createRequire(import.meta.url);`,
-  },
-  define: {
-    __OVERWORLD_BUILD__: JSON.stringify(process.env.GITHUB_SHA ?? ''),
-    'process.env.WS_NO_BUFFER_UTIL': 'true',
-    'process.env.WS_NO_UTF_8_VALIDATE': 'true',
-  },
-});
+export function buildPresence(
+  outfile = 'dist-presence/server.mjs',
+  commit = process.env.GITHUB_SHA ?? '',
+) {
+  return build({
+    entryPoints: [fileURLToPath(new URL('./main.ts', import.meta.url))],
+    outfile,
+    bundle: true,
+    platform: 'node',
+    target: 'node22',
+    format: 'esm',
+    // ws is CommonJS and requires Node built-ins. Use its pure JS implementation.
+    banner: {
+      js: `${licenses.join('\n')}\nimport { createRequire } from 'node:module'; const require = createRequire(import.meta.url);`,
+    },
+    define: {
+      __OVERWORLD_BUILD__: JSON.stringify(commit),
+      'process.env.WS_NO_BUFFER_UTIL': 'true',
+      'process.env.WS_NO_UTF_8_VALIDATE': 'true',
+    },
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+  await buildPresence();

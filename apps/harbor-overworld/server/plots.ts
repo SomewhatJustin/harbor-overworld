@@ -11,6 +11,7 @@ import { EventKey } from '../../../packages/js-core/src/proto/polycentric/v2/eve
 import { FeedsServiceClient } from '../../../packages/js-core/src/proto/polycentric/v2/feeds.client.ts';
 import { KeyType } from '../../../packages/js-core/src/proto/polycentric/v2/keypair.ts';
 import { SortPostsBy } from '../../../packages/js-core/src/proto/polycentric/v2/search.ts';
+import { BUILD_COMMIT } from '../src/world/build.ts';
 import {
   isPlacedPost,
   type LighthousePaper,
@@ -29,6 +30,7 @@ import { verifyProof } from './signature.ts';
 
 const capacity = STATIONS.length;
 const FEED_PAGE_LIMIT = 5;
+const DEPLOYMENT_RETRY_MS = 60_000;
 // Canonical moderation label values from Harbor's ModerationLabel enum.
 const MODERATION_LABELS = [
   'hate',
@@ -339,15 +341,16 @@ export function createPlots(
     }
   }
 
-  let selecting: Promise<LighthousePaper | undefined> | undefined;
-  function choosePost(fresh = false): Promise<LighthousePaper | undefined> {
+  type Selection = { post?: LighthousePaper };
+  let selecting: Promise<Selection | undefined> | undefined;
+  function choosePost(fresh = false): Promise<Selection | undefined> {
     if (fresh && selecting)
       return selecting.catch(() => undefined).then(() => choosePost());
     selecting ??= (async () => {
       let failure: unknown;
       for (const feed of deliveryFeeds) {
         try {
-          return await topDelivery(feed, lighthouse.has);
+          return { post: await topDelivery(feed, lighthouse.has) };
         } catch (error) {
           failure = error;
         }
@@ -361,11 +364,14 @@ export function createPlots(
   }
 
   function refreshWaiting() {
-    void choosePost().then((post) => {
-      if (lighthouse.stage(post)) broadcast(lighthouse.snapshot(Date.now()));
+    void choosePost().then((selection) => {
+      if (lighthouse.stage(selection?.post))
+        broadcast(lighthouse.snapshot(Date.now()));
     });
   }
 
+  let startingCeremony = false;
+  let nextDeploymentAttempt = startedAt;
   void poll();
   refreshWaiting();
   const timer = setInterval(() => void poll(), 12_000);
@@ -381,13 +387,25 @@ export function createPlots(
         save();
         broadcast(lighthouse.snapshot(now));
       }
-      if (lighthouse.due(now) === undefined) return;
-      void choosePost(true).then((post) => {
-        const changed = lighthouse.stage(post);
-        const started = lighthouse.depart(Date.now());
-        if (started) save();
-        if (changed || started) broadcast(lighthouse.snapshot(Date.now()));
-      });
+      const hourly = lighthouse.due(now) !== undefined;
+      if (startingCeremony || lighthouse.inFlight) return;
+      const deployment = lighthouse.needsDeployment(BUILD_COMMIT);
+      if (!hourly && (!deployment || now < nextDeploymentAttempt)) return;
+      if (deployment) nextDeploymentAttempt = now + DEPLOYMENT_RETRY_MS;
+      startingCeremony = true;
+      void choosePost(hourly)
+        .then((selection) => {
+          const changed = lighthouse.stage(selection?.post);
+          const started = lighthouse.depart(Date.now());
+          // Persist the deployment and its trip together. A failed lookup can retry.
+          const handledDeployment = deployment && selection;
+          if (handledDeployment) lighthouse.markDeployment(BUILD_COMMIT);
+          if (started || handledDeployment) save();
+          if (changed || started) broadcast(lighthouse.snapshot(Date.now()));
+        })
+        .finally(() => {
+          startingCeremony = false;
+        });
     },
     placements() {
       prune();
