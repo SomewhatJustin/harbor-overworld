@@ -51,7 +51,7 @@ export async function createPost(
       name: 'Harbor Overworld',
       id: OVERWORLD_APPLICATION,
       version,
-      url: 'https://github.com/SomewhatJustin/harbor-overworld',
+      url: 'https://overworld.justin.how',
     },
     content: v2.Content.create({ contentBody: { oneofKind: 'post', post } }),
   });
