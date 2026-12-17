@@ -261,11 +261,19 @@ function respawnPlayer(
   player.reset(
     spot ? { ...view, ...spot, y: ground(spot.x, spot.z) + EYE_HEIGHT } : view,
   );
+  if (cause === 'lightning') {
+    const { x, y, z } = player.view;
+    soloCrown?.release(1, [{ id: 1, x, y: y - EYE_HEIGHT, z }]);
+    // Drop the gun and King controls before acknowledging the respawn.
+    // The next room snapshot supplies the crown's new location.
+    if (kingMode) sharedCrown = undefined;
+    setKingMode(false);
+  }
   announce(
     cause === 'shark'
       ? 'The land shark got you. You respawned at the harbor.'
       : cause === 'lightning'
-        ? 'The Pope struck you with lightning. You respawned at the harbor.'
+        ? 'The Pope struck you with lightning. You respawned without the crown.'
         : 'You respawned at the harbor.',
   );
 }
@@ -1311,6 +1319,16 @@ function setKingScale(scale: KingScale) {
   kingSizeButton.textContent = `Size ${scale}×`;
 }
 
+function setKingMode(crowned: boolean) {
+  kingMode = crowned;
+  kingSizeButton.hidden = !crowned;
+  kingControls.hidden = !crowned;
+  touchShoot.hidden = !crowned;
+  touchJump.textContent = crowned ? 'Rise' : 'Jump';
+  jumpHint.textContent = crowned ? 'Hold to ascend' : 'Jump';
+  setKingScale(DEFAULT_KING_SCALE);
+}
+
 function updateCrown(time: number) {
   if (!entered) return undefined;
   soloCrown?.update(time, [
@@ -1325,13 +1343,7 @@ function updateCrown(time: number) {
     crown && 'holderName' in crown ? crown.holderName : undefined;
   const crowned = seconds > 0 && !holderName;
   if (crowned !== kingMode) {
-    kingMode = crowned;
-    kingSizeButton.hidden = !crowned;
-    kingControls.hidden = !crowned;
-    touchShoot.hidden = !crowned;
-    touchJump.textContent = crowned ? 'Rise' : 'Jump';
-    jumpHint.textContent = crowned ? 'Hold to ascend' : 'Jump';
-    setKingScale(DEFAULT_KING_SCALE);
+    setKingMode(crowned);
     announce(crowned ? 'You found the crown!' : 'Your reign has ended.');
   }
   kingStatus.hidden = seconds <= 0;
@@ -1762,9 +1774,13 @@ function start() {
     previous = time;
     if (popeReaction) {
       const elapsed = time - popeReaction.at;
-      // Keep the fade until the server moves the King on its next tick.
-      // Bound the wait if the connection drops during the strike.
-      if (soloCrown && popeReaction.ownShot && elapsed >= POPE_RESPAWN_MS) {
+      // The room moves a connected shooter on its next tick. Solo players
+      // and anyone disconnected mid-strike need to respawn locally.
+      if (
+        popeReaction.ownShot &&
+        elapsed >= POPE_RESPAWN_MS &&
+        presence.playerId !== popeReaction.shooter
+      ) {
         respawnPlayer(undefined, 'lightning');
       } else if (
         elapsed >=

@@ -246,6 +246,9 @@ export function attachPresence(
     client.lightningAt = undefined;
     const { x, y, z, yaw } = respawnView();
     client.pose = { ...pose, x, y: y - EYE_HEIGHT, z, yaw };
+    // Place the crown clear of the new spawn. release checks that the
+    // shooter still holds it, since a reign can expire during the strike.
+    if (cause === 'lightning') crown.release(client.id, playersWithPoses());
     releaseVehicles(client.id);
     const respawn = {
       id: client.id,
@@ -472,6 +475,15 @@ export function attachPresence(
       }
     }
 
+    // A disconnected King normally keeps the crown until the timer ends.
+    // The scheduled lightning still ends that reign if nobody is online.
+    if (
+      detachedKing?.lightningAt !== undefined &&
+      now >= detachedKing.lightningAt
+    ) {
+      crown.release(detachedKing.id, playersWithPoses());
+      detachedKing = undefined;
+    }
     if (!clients.size) return;
     const currentPlayers = playersWithPoses();
     const reign = crown.state;

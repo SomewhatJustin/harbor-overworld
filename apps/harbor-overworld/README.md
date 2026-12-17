@@ -58,8 +58,8 @@ Every respawn lands at a random spot within 3.5 blocks of harbor spawn.
 Follow the gold beacon and walk into the crown to become King for one
 minute. The room shows who is King and how much time remains. The crown
 appears at a random spot along an island trail and respawns when the minute
-ends or the King leaves the room. A temporary disconnect keeps the original
-countdown. While crowned,
+ends, the King leaves the room, or the Pope strikes the King. A temporary
+disconnect keeps the original countdown. While crowned,
 press **K** or tap **Size** to cycle your size. Hold **Space** or **Rise**
 to ascend and release it to fall. Aim with the crosshair and left-click or
 tap **Shoot**. A hit sends the other player back to their harbor spawn.
@@ -68,9 +68,9 @@ Shooting a noticeboard or a landed post leaves a mark that other players
 can see.
 
 Shoot the Pope in the cathedral and his eyes flare red. After “NANI???”
-he calls down lightning on the King, who respawns at the harbor with
-the original crown timer still running. Nearby players can watch the
-strike, and the whole room hears the thunder.
+he calls down lightning on the King. You respawn at the harbor without
+the crown, and anyone can pick it up on a trail. Nearby players can
+watch the strike, and the whole room hears the thunder.
 
 The [sound effects credits](public/sounds/CREDITS.txt) include the original
 Wilhelm scream.

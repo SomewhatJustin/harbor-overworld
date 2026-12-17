@@ -451,7 +451,10 @@ test('standalone Overworld bundle', { timeout: 30000 }, async (t) => {
       );
       assert.ok(resumed.crown.remainingMs > 0);
       assert.ok(resumed.crown.remainingMs < claimed.crown.remainingMs);
+      const releaseAt = a.received.length;
       await returning.close();
+      // The observer can still have the last crowned snapshot in flight.
+      await a.until((m) => m.type === 'players' && 'x' in m.crown, releaseAt);
     },
   );
 
@@ -604,28 +607,33 @@ test('standalone Overworld bundle', { timeout: 30000 }, async (t) => {
     },
   );
 
+  async function aimAtPope(king) {
+    const { id, slot } = await king.until((m) => m.type === 'welcome');
+    const { crown } = await king.until(
+      (m) => m.type === 'players' && 'x' in m.crown,
+    );
+    king.send({ ...crown, y: ground(crown.x, crown.z), yaw: 0 });
+    await king.until((m) => m.crown?.holder === id);
+    await sleep(100);
+    const pose = {
+      ...POPE,
+      x: POPE.x + 5.3,
+      yaw: -Math.PI / 2,
+      kingScale: 2,
+    };
+    const aim = { type: 'shoot', yaw: pose.yaw, pitch: -0.33, kingScale: 2 };
+    king.send(pose);
+    await king.until((m) =>
+      m.players?.some((p) => p.id === id && p.x === pose.x),
+    );
+    return { id, slot, crown, pose, aim };
+  }
+
   await t.test(
-    'the Pope strikes the shooting King once, then the room sees his harbor respawn',
+    'the Pope strikes once, respawns the shooter without King powers and frees the crown',
     async (t) => {
       const king = connect(t);
-      const { id, slot } = await king.until((m) => m.type === 'welcome');
-      const { crown } = await king.until(
-        (m) => m.type === 'players' && 'x' in m.crown,
-      );
-      king.send({ ...crown, y: ground(crown.x, crown.z), yaw: 0 });
-      await king.until((m) => m.crown?.holder === id);
-      await sleep(100);
-      const pose = {
-        ...POPE,
-        x: POPE.x + 5.3,
-        yaw: -Math.PI / 2,
-        kingScale: 2,
-      };
-      const aim = { type: 'shoot', yaw: pose.yaw, pitch: -0.33, kingScale: 2 };
-      king.send(pose);
-      await king.until((m) =>
-        m.players?.some((p) => p.id === id && p.x === pose.x),
-      );
+      const { id, slot, crown, pose, aim } = await aimAtPope(king);
       const cursor = a.received.length;
       const start = performance.now();
       king.send(aim);
@@ -642,9 +650,10 @@ test('standalone Overworld bundle', { timeout: 30000 }, async (t) => {
       king.send(aim);
       // Movement does not redirect the bolt to another player.
       king.send({ ...pose, z: pose.z + 1 });
-      await king.until((m) =>
+      const charging = await king.until((m) =>
         m.players?.some((p) => p.id === id && p.z === pose.z + 1),
       );
+      assert.equal(charging.crown.holder, id);
       const hit = await king.until((m) => m.type === 'lightning-hit');
       assert.ok(POPE_RESPAWN_MS > POPE_STRIKE_MS);
       assert.ok(performance.now() - start >= POPE_RESPAWN_MS - 10);
@@ -665,13 +674,80 @@ test('standalone Overworld bundle', { timeout: 30000 }, async (t) => {
       const state = await king.until((m) => m.type === 'players', after);
       const player = state.players.find((p) => p.id === id);
       assert.deepEqual([player.x, player.y, player.z], [x, ground(x, z), z]);
-      assert.equal(state.crown.holder, id);
+      assert.equal(player.king, undefined);
+      assert.equal(player.kingScale, undefined);
+      assert.ok('x' in state.crown && 'z' in state.crown);
+      assert.notDeepEqual(state.crown, crown);
+      const witness = await a.until(
+        (m) =>
+          m.type === 'players' &&
+          m.players.some((p) => p.id === id && p.x === x),
+        cursor,
+      );
+      assert.deepEqual(witness.crown, state.crown);
+      assert.ok(witness.players.every((p) => !p.king));
+
+      // Acknowledge the new spawn, then try firing with the old size.
+      // The shot must be rejected even after the movement lock clears.
+      const moved = {
+        ...pose,
+        x: x + 0.1,
+        y: ground(x, z),
+        z,
+        spawnRevision: 1,
+      };
+      king.send(moved);
+      await king.until((m) =>
+        m.players?.some((p) => p.id === id && p.x === moved.x),
+      );
+      king.send(aim);
+      const next = connect(t);
+      const nextPlayer = await next.until((m) => m.type === 'welcome');
+      next.send({
+        ...state.crown,
+        y: ground(state.crown.x, state.crown.z),
+        yaw: 0,
+      });
+      const claimed = await king.until(
+        (m) => m.crown?.holder === nextPlayer.id,
+      );
+      assert.deepEqual(
+        claimed.players.filter((p) => p.king).map((p) => p.id),
+        [nextPlayer.id],
+      );
       assert.equal(king.received.filter((m) => m.type === 'gunshot').length, 1);
       assert.equal(
         king.received.filter((m) => m.type === 'lightning-hit').length,
         1,
       );
+      await next.close();
       await king.close();
+    },
+  );
+
+  await t.test(
+    'the crown returns even if the shooter disconnects during the strike',
+    async (t) => {
+      const session = randomBytes(16).toString('hex');
+      const shooter = connect(t, session);
+      const { id, crown, aim } = await aimAtPope(shooter);
+      shooter.send(aim);
+      await shooter.until((m) => m.type === 'gunshot' && m.popeHit);
+      const cursor = b.received.length;
+      await shooter.drop();
+      await b.until(
+        (m) => m.crown?.holder === id && m.players.every((p) => p.id !== id),
+        cursor,
+      );
+      const returned = await b.until(
+        (m) => m.type === 'players' && 'x' in m.crown,
+        cursor,
+      );
+      assert.notDeepEqual(returned.crown, crown);
+      const rejoined = connect(t, session);
+      const state = await rejoined.until((m) => m.type === 'players');
+      assert.deepEqual(state.crown, returned.crown);
+      await rejoined.close();
     },
   );
 

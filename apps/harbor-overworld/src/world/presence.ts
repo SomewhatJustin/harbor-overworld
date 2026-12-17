@@ -643,6 +643,9 @@ export function createPresence(
   });
 
   return {
+    get playerId() {
+      return id;
+    },
     shoot(aim: Omit<Shoot, 'type'>) {
       if (id === undefined || socket?.readyState !== WebSocket.OPEN)
         return false;
