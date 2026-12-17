@@ -61,7 +61,7 @@ function connect(t, session = randomBytes(16).toString('hex')) {
   };
 }
 
-test('standalone Overworld bundle', { timeout: 20000 }, async (t) => {
+test('standalone Overworld bundle', { timeout: 30000 }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'overworld-test-'));
   const clock = join(dir, 'clock');
   const plots = join(dir, 'plots.json');
@@ -99,6 +99,9 @@ test('standalone Overworld bundle', { timeout: 20000 }, async (t) => {
     EYE_HEIGHT,
     RESPAWN_RADIUS,
     HIT_LINES,
+    POPE,
+    POPE_STRIKE_MS,
+    POPE_RESPAWN_MS,
     ground,
     SPAWN,
     WATER,
@@ -598,6 +601,77 @@ test('standalone Overworld bundle', { timeout: 20000 }, async (t) => {
         1,
       );
       await shooter.close();
+    },
+  );
+
+  await t.test(
+    'the Pope strikes the shooting King once, then the room sees his harbor respawn',
+    async (t) => {
+      const king = connect(t);
+      const { id, slot } = await king.until((m) => m.type === 'welcome');
+      const { crown } = await king.until(
+        (m) => m.type === 'players' && 'x' in m.crown,
+      );
+      king.send({ ...crown, y: ground(crown.x, crown.z), yaw: 0 });
+      await king.until((m) => m.crown?.holder === id);
+      await sleep(100);
+      const pose = {
+        ...POPE,
+        x: POPE.x + 5.3,
+        yaw: -Math.PI / 2,
+        kingScale: 2,
+      };
+      const aim = { type: 'shoot', yaw: pose.yaw, pitch: -0.33, kingScale: 2 };
+      king.send(pose);
+      await king.until((m) =>
+        m.players?.some((p) => p.id === id && p.x === pose.x),
+      );
+      const cursor = a.received.length;
+      const start = performance.now();
+      king.send(aim);
+      const shot = await king.until(
+        (m) => m.type === 'gunshot' && m.shooter === id,
+      );
+      assert.equal(shot.popeHit, true);
+      assert.equal(shot.hit, undefined);
+      assert.deepEqual(
+        await a.until((m) => m.type === 'gunshot', cursor),
+        shot,
+      );
+      await sleep(600);
+      king.send(aim);
+      // Movement does not redirect the bolt to another player.
+      king.send({ ...pose, z: pose.z + 1 });
+      await king.until((m) =>
+        m.players?.some((p) => p.id === id && p.z === pose.z + 1),
+      );
+      const hit = await king.until((m) => m.type === 'lightning-hit');
+      assert.ok(POPE_RESPAWN_MS > POPE_STRIKE_MS);
+      assert.ok(performance.now() - start >= POPE_RESPAWN_MS - 10);
+      assert.deepEqual(
+        await a.until((m) => m.type === 'lightning-hit', cursor),
+        hit,
+      );
+      const { x, z, ...rest } = hit.respawn;
+      assert.deepEqual(rest, {
+        id,
+        slot,
+        spawnRevision: 1,
+        cause: 'lightning',
+      });
+      assert.ok(Math.hypot(x - SPAWN.x, z - SPAWN.z) <= RESPAWN_RADIUS);
+      const after = king.received.length;
+      king.send(pose);
+      const state = await king.until((m) => m.type === 'players', after);
+      const player = state.players.find((p) => p.id === id);
+      assert.deepEqual([player.x, player.y, player.z], [x, ground(x, z), z]);
+      assert.equal(state.crown.holder, id);
+      assert.equal(king.received.filter((m) => m.type === 'gunshot').length, 1);
+      assert.equal(
+        king.received.filter((m) => m.type === 'lightning-hit').length,
+        1,
+      );
+      await king.close();
     },
   );
 

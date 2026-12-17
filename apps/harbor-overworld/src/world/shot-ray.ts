@@ -1,3 +1,4 @@
+import { POPE } from './cathedral.ts';
 import type { SharkPose } from './land-shark.ts';
 import type { ShotPoint } from './presence-protocol.ts';
 import { WATER } from './terrain.ts';
@@ -27,6 +28,57 @@ export function rayBox(
     if (entry > exit) return undefined;
   }
   return entry;
+}
+
+// In the resting pose the Pope faces east. Split the robes, arms, staff
+// and mitre so a shot over a shoulder can pass through to the altar.
+const popeParts: readonly [ShotPoint, ShotPoint][] = [
+  [
+    [-0.24, 0, -0.34],
+    [0.27, 1.29, 0.34],
+  ],
+  [
+    [-0.18, 0.82, -0.46],
+    [0.4, 1.29, 0.46],
+  ],
+  [
+    [0.17, 1.23, -0.5],
+    [0.38, 1.5, -0.29],
+  ],
+  [
+    [0.42, 0, 0.35],
+    [0.5, 2.13, 0.42],
+  ],
+  [
+    [0.42, 1.68, 0.21],
+    [0.5, 2.01, 0.55],
+  ],
+  [
+    [-0.22, 1.28, -0.22],
+    [0.23, 1.9, 0.22],
+  ],
+  [
+    [-0.22, 1.9, -0.13],
+    [0.23, 2.2, 0.13],
+  ],
+];
+
+export function popeHitDepth(
+  origin: ShotPoint,
+  direction: ShotPoint,
+  limit: number,
+) {
+  const local: ShotPoint = [
+    origin[0] - POPE.x,
+    origin[1] - POPE.y,
+    origin[2] - POPE.z,
+  ];
+  let nearest: number | undefined;
+  for (const [min, max] of popeParts) {
+    const depth = rayBox(local, direction, min, max, nearest ?? limit);
+    if (depth !== undefined) nearest = depth;
+  }
+  return nearest;
 }
 
 export function sharkHitDepth(

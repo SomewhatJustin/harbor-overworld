@@ -1,3 +1,4 @@
+import { POPE_OBSTACLE } from './cathedral.ts';
 import {
   DROP_BASE,
   DROP_DURATION,
@@ -5,7 +6,12 @@ import {
   DROP_HEIGHT,
   type PostMark,
 } from './post-marks.ts';
-import { GAME_SHOT_RANGE, rayBox, sharkHitDepth } from './shot-ray.ts';
+import {
+  GAME_SHOT_RANGE,
+  popeHitDepth,
+  rayBox,
+  sharkHitDepth,
+} from './shot-ray.ts';
 import type { SharkPose } from './land-shark.ts';
 import { EYE_HEIGHT } from './movement.ts';
 import type {
@@ -13,7 +19,7 @@ import type {
   Player,
   Pose,
   Shoot,
-  ShotPath,
+  ShotResult,
   ShotPoint,
 } from './presence-protocol.ts';
 import {
@@ -45,7 +51,7 @@ export function traceShot(
     drops: Iterable<PlacedPost>;
     shark?: SharkPose;
   },
-): { path: ShotPath; target?: number; sharkHit?: true } {
+): Omit<ShotResult, 'shooter'> & { target?: number } {
   const level = Math.cos(aim.pitch);
   const origin: ShotPoint = [
     shooter.x,
@@ -94,6 +100,8 @@ export function traceShot(
     nearest = sharkDistance;
     hit = undefined;
   }
+  const popeDistance = popeHitDepth(origin, direction, nearest);
+  if (popeDistance !== undefined) nearest = popeDistance;
 
   let paper: PostMark | undefined;
   const now = Date.now();
@@ -134,6 +142,7 @@ export function traceShot(
   function blocked([x, y, z]: ShotPoint) {
     if (y < Math.max(WATER, ground(x, z))) return true;
     for (const obstacle of obstacles) {
+      if (obstacle === POPE_OBSTACLE) continue;
       if (y < obstacle.bottom || y > obstacle.top) continue;
       const dx = Math.abs(x - obstacle.x);
       const dz = Math.abs(z - obstacle.z);
@@ -168,6 +177,12 @@ export function traceShot(
         impact: true,
         postMark: paper,
       },
+    };
+  }
+  if (popeDistance !== undefined) {
+    return {
+      path: { start: muzzle, end: pointAt(nearest), impact: true },
+      popeHit: true,
     };
   }
   return {

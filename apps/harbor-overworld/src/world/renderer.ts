@@ -18,11 +18,23 @@ import {
   nameplate,
 } from './avatar';
 import { boatMesh, type BoatPose } from './boat';
+import { POPE } from './cathedral';
+import { cathedralGlass } from './cathedral-glass';
+import { cathedralLight, glowVertex, glowFragment } from './cathedral-light';
+import { surface as cathedralSurface } from './cathedral-mesh';
 import { landSharkMesh, type SharkPose } from './land-shark';
 import type { deliveryPose } from './lighthouse-delivery';
 import { ROBOT_KINDS, type RobotPose } from './robots';
 import type { PlanePose } from './flight';
 import type { View } from './movement';
+import { popeHeadYaw, popeMesh } from './pope';
+import { comicFragment, naniCaption } from './pope-comic';
+import {
+  lightningFragment,
+  lightningMesh,
+  reactionFrame,
+  type PopeReaction,
+} from './pope-reaction';
 import type { Avatar } from './presence';
 import { type CrownLocation, DEFAULT_KING_SCALE } from './presence-protocol';
 import { seaplaneMesh } from './seaplane';
@@ -133,7 +145,11 @@ const worldVertex = `
     gl_Position = vec4(dot(relative,right)*scale.x, dot(relative,up)*scale.y, depth * 1.00008 - .101, depth);
     color = rgb;
     position = p;
-    material = surface < 4.0 ? surface : 0.0;
+    #ifdef AVATAR
+      material = surface < 4.0 ? surface : 0.0;
+    #else
+      material = surface;
+    #endif
   }
 `;
 const worldFragment = `
@@ -143,15 +159,19 @@ const worldFragment = `
   varying vec3 color, position;
   varying float material;
   ${sky}
+  ${cathedralLight}
   float hash(vec3 p) { return fract(sin(dot(p,vec3(41.43,37.93,69.15)))*43758.5453); }
   void main() {
+    // Perspective interpolation can leave the surface ID just below its
+    // integer value, especially across long walls and floors.
+    float surface = floor(material + .5);
     vec3 relative = position-eye;
     float distance = length(relative);
     vec3 ray = relative/max(.001,distance);
     vec3 fog = mix(horizon(ray),vec3(.38,.53,.52),.42);
     float mist = 1.0 - exp(-distance * .0105);
     vec3 paint = color;
-    if (material == 1.0) {
+    if (surface == 1.0) {
       vec2 tile = floor(position.xz * 9.0) / 9.0;
       vec2 ripple = vec2(floor(tile.x*1.28 + sin(tile.y*.54)*1.72), floor(tile.y*2.9+time*.67));
       float fleck = hash(vec3(ripple,0.0));
@@ -165,13 +185,14 @@ const worldFragment = `
       vec3 sea = mix(paint, fog, seaMist);
       gl_FragColor = vec4(mix(sea, skyTint(ray), smoothstep(260.0, 900.0, distance)), 1.0);
       return;
-    } else if (material != 3.0) {
+    } else if (surface != 3.0) {
       vec3 pixel = floor(position * 12.0 + .001);
       paint *= .88 + hash(pixel) * .23;
-      if (material == 2.0) {
+      if (surface == 2.0 || surface == ${cathedralSurface.ashlar}.0) {
         float layer = fract(position.y);
         paint *= (.78 + step(.09,layer)*.22) * (1.0 + step(.9,layer)*.14);
       }
+      if (surface >= ${cathedralSurface.plain}.0) paint = cathedralShade(paint, mist, surface);
     } else {
       mist *= .45;
       paint *= .99 + .035 * sin(time*2.8 + position.x + position.z);
@@ -279,7 +300,17 @@ export function createRenderer(canvas: HTMLCanvasElement) {
     ? Math.min(8, gl.getParameter(anisotropy.MAX_TEXTURE_MAX_ANISOTROPY_EXT))
     : 1;
   const skyProgram = compile(gl, skyVertex, skyFragment);
+  const comicProgram = compile(gl, skyVertex, comicFragment);
+  const comicPosition = gl.getAttribLocation(comicProgram, 'pos');
+  const comicAge = gl.getUniformLocation(comicProgram, 'age');
+  const comicStrike = gl.getUniformLocation(comicProgram, 'strike');
+  const comicAspect = gl.getUniformLocation(comicProgram, 'aspect');
+  const comicEyeX = gl.getUniformLocation(comicProgram, 'eyeX');
+  const comicMotion = gl.getUniformLocation(comicProgram, 'motion');
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  let caption: WebGLTexture | null = null;
   const worldProgram = compile(gl, worldVertex, worldFragment);
+  const boltProgram = compile(gl, worldVertex, lightningFragment);
   const avatarProgram = compile(
     gl,
     `#define AVATAR\n${worldVertex}`,
@@ -287,11 +318,21 @@ export function createRenderer(canvas: HTMLCanvasElement) {
   );
   const noticeProgram = compile(gl, noticeVertex, noticeFragment);
   const beaconProgram = compile(gl, noticeVertex, beaconFragment);
-  const { vertices, obstacles } = makeTerrain();
+  const glowProgram = compile(gl, glowVertex, glowFragment);
+  const { vertices, obstacles, glass, lights } = makeTerrain();
+  const glowBuffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, glowBuffer);
+  gl.bufferData(gl.ARRAY_BUFFER, lights, gl.STATIC_DRAW);
   const screen = gl.createBuffer();
   const terrain = gl.createBuffer();
   const stations = gl.createBuffer();
   const noticeFaces = gl.createBuffer();
+  const glassFaces = gl.createBuffer();
+  const glassImage = cathedralGlass();
+  const glassTexture = glassImage && createTexture(true);
+  if (glassTexture && glassImage) uploadTexture(glassTexture, glassImage, true);
+  gl.bindBuffer(gl.ARRAY_BUFFER, glassFaces);
+  gl.bufferData(gl.ARRAY_BUFFER, glass, gl.STATIC_DRAW);
   const nameplateFace = gl.createBuffer();
   const dropTextures = new Map<string, WebGLTexture>();
   const nameTextures = new Map<
@@ -305,6 +346,10 @@ export function createRenderer(canvas: HTMLCanvasElement) {
     return { buffer, count: data.length / 7 };
   }
   const avatarMeshes = COATS.map((_, index) => uploadMesh(avatarMesh(index)));
+  const pope = popeMesh();
+  const vestments = uploadMesh(pope.body);
+  const mitre = uploadMesh(pope.head);
+  const fury = uploadMesh(pope.fury);
   const robotMeshes = new Map(
     ([...ROBOT_KINDS, 'lighthouse'] as const).map((kind) => {
       const model = robotMesh(kind);
@@ -349,6 +394,7 @@ export function createRenderer(canvas: HTMLCanvasElement) {
   }
   const skyUniforms = uniformLocations(skyProgram);
   const worldUniforms = uniformLocations(worldProgram);
+  const boltUniforms = uniformLocations(boltProgram);
   const avatarUniforms = uniformLocations(avatarProgram);
   const avatarOrigin = gl.getUniformLocation(avatarProgram, 'avatarOrigin');
   const avatarRotation = gl.getUniformLocation(avatarProgram, 'avatarRotation');
@@ -361,6 +407,10 @@ export function createRenderer(canvas: HTMLCanvasElement) {
   const markPositions = gl.getUniformLocation(noticeProgram, 'marks[0]');
   const paperMarks = new Map<string, Float32Array>();
   const beaconUniforms = uniformLocations(beaconProgram);
+  const glowUniforms = uniformLocations(glowProgram);
+  const glowHeight = gl.getUniformLocation(glowProgram, 'height');
+  const glowTime = gl.getUniformLocation(glowProgram, 'time');
+  const glowLamp = gl.getAttribLocation(glowProgram, 'lamp');
   const beaconTime = gl.getUniformLocation(beaconProgram, 'time');
   const beaconPoint = gl.getAttribLocation(beaconProgram, 'point');
   const beaconUv = gl.getAttribLocation(beaconProgram, 'paperUv');
@@ -374,6 +424,7 @@ export function createRenderer(canvas: HTMLCanvasElement) {
     ] as const;
   }
   const worldAttributes = meshAttributes(worldProgram);
+  const boltAttributes = meshAttributes(boltProgram);
   const avatarAttributes = meshAttributes(avatarProgram);
   const noticePoint = gl.getAttribLocation(noticeProgram, 'point');
   const paperUv = gl.getAttribLocation(noticeProgram, 'paperUv');
@@ -496,7 +547,7 @@ export function createRenderer(canvas: HTMLCanvasElement) {
     },
     contextLost: () => context.isContextLost(),
     draw(
-      view: View,
+      playerView: View,
       time: number,
       avatars: readonly Avatar[],
       drops: readonly FallingPost[],
@@ -509,11 +560,31 @@ export function createRenderer(canvas: HTMLCanvasElement) {
       shots: readonly ShotEffect[],
       delivery: ReturnType<typeof deliveryPose> | undefined,
       photographing = false,
+      reaction?: PopeReaction,
     ) {
       const gl = context;
       const cssWidth = Math.max(1, canvas.clientWidth);
       const cssHeight = Math.max(1, canvas.clientHeight);
       const aspect = cssWidth / cssHeight;
+      const frame =
+        reaction && !photographing
+          ? reactionFrame(
+              reaction,
+              time,
+              playerView,
+              avatars,
+              aspect,
+              reducedMotion.matches,
+            )
+          : undefined;
+      const view = frame?.camera ?? playerView;
+      if (frame && !caption) {
+        const image = naniCaption();
+        if (image) {
+          caption = createTexture(true);
+          if (caption) uploadTexture(caption, image, true);
+        }
+      }
       const pixelRatio = Math.min(
         devicePixelRatio,
         2,
@@ -552,6 +623,7 @@ export function createRenderer(canvas: HTMLCanvasElement) {
       gl.useProgram(worldProgram);
       camera(worldUniforms);
       gl.uniform1f(timeUniform, time);
+      gl.bindTexture(gl.TEXTURE_2D, glassTexture);
       function mesh(
         buffer: WebGLBuffer | null,
         count: number,
@@ -609,14 +681,17 @@ export function createRenderer(canvas: HTMLCanvasElement) {
           0.55 +
           Math.sin(time * 2.5) * 0.12
         : 0;
-      const visible = avatars.filter((avatar) => {
-        const scale = avatarScaleFor(avatar);
-        return (
-          Math.hypot(avatar.x - view.x, avatar.z - view.z) >= 0.55 * scale ||
-          view.y < avatar.y ||
-          view.y > avatar.y + 1.75 * scale
-        );
-      });
+      const visible = frame?.closeup
+        ? []
+        : avatars.filter((avatar) => {
+            const scale = avatarScaleFor(avatar);
+            return (
+              Math.hypot(avatar.x - view.x, avatar.z - view.z) >=
+                0.55 * scale ||
+              view.y < avatar.y ||
+              view.y > avatar.y + 1.75 * scale
+            );
+          });
       gl.useProgram(avatarProgram);
       camera(avatarUniforms);
       gl.uniform1f(avatarTime, time);
@@ -628,6 +703,15 @@ export function createRenderer(canvas: HTMLCanvasElement) {
       gl.uniform2f(avatarPitch, Math.cos(plane.pitch), Math.sin(plane.pitch));
       mesh(harborSeaplane.buffer, harborSeaplane.count, avatarAttributes);
       gl.uniform2f(avatarPitch, 1, 0);
+      gl.uniform3f(avatarOrigin, POPE.x, POPE.y + 0.049, POPE.z);
+      const facing = frame?.furious ? frame.facing : popeHeadYaw(view);
+      if (frame?.furious)
+        gl.uniform2f(avatarRotation, Math.cos(facing), Math.sin(facing));
+      else gl.uniform2f(avatarRotation, 0, 1);
+      mesh(vestments.buffer, vestments.count, avatarAttributes);
+      gl.uniform2f(avatarRotation, Math.cos(facing), Math.sin(facing));
+      mesh(mitre.buffer, mitre.count, avatarAttributes);
+      if (frame?.furious) mesh(fury.buffer, fury.count, avatarAttributes);
       gl.uniform3f(avatarOrigin, boat.x, WATER, boat.z);
       gl.uniform2f(avatarRotation, Math.cos(boat.yaw), Math.sin(boat.yaw));
       mesh(harborBoat.buffer, harborBoat.count, avatarAttributes);
@@ -726,6 +810,14 @@ export function createRenderer(canvas: HTMLCanvasElement) {
       for (const attr of avatarAttributes) gl.disableVertexAttribArray(attr);
 
       const activeNames = new Set<string>();
+      const popeDistance = Math.hypot(
+        view.x - POPE.x,
+        view.y - POPE.y - 1.5,
+        view.z - POPE.z,
+      );
+      const nearPope =
+        !photographing && !frame?.ownShot && popeDistance < (frame ? 24 : 9);
+      if (nearPope) activeNames.add('pope');
       for (const avatar of avatars) {
         activeNames.add(String(avatar.id));
         if (avatar.chat?.text) activeNames.add(`chat:${avatar.id}`);
@@ -800,14 +892,29 @@ export function createRenderer(canvas: HTMLCanvasElement) {
         gl.drawArrays(gl.TRIANGLES, 0, 6);
       }
 
-      if (noticeTextures.length || nearby.length || visibleDrops.length) {
+      if (
+        glassTexture ||
+        nearPope ||
+        noticeTextures.length ||
+        nearby.length ||
+        visibleDrops.length
+      ) {
         gl.useProgram(noticeProgram);
         camera(noticeUniforms);
-        gl.bindBuffer(gl.ARRAY_BUFFER, noticeFaces);
         gl.enableVertexAttribArray(noticePoint);
         gl.enableVertexAttribArray(paperUv);
-        gl.vertexAttribPointer(noticePoint, 3, gl.FLOAT, false, 20, 0);
-        gl.vertexAttribPointer(paperUv, 2, gl.FLOAT, false, 20, 12);
+        function bindFaces(buffer: WebGLBuffer | null) {
+          gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+          gl.vertexAttribPointer(noticePoint, 3, gl.FLOAT, false, 20, 0);
+          gl.vertexAttribPointer(paperUv, 2, gl.FLOAT, false, 20, 12);
+        }
+        if (glassTexture) {
+          bindFaces(glassFaces);
+          gl.bindTexture(gl.TEXTURE_2D, glassTexture);
+          gl.uniform1i(markCount, 0);
+          gl.drawArrays(gl.TRIANGLES, 0, glass.length / 5);
+        }
+        bindFaces(noticeFaces);
         function showDamage(points?: Float32Array) {
           gl.uniform1i(markCount, (points?.length ?? 0) / 2);
           if (points) gl.uniform2fv(markPositions, points);
@@ -828,9 +935,7 @@ export function createRenderer(canvas: HTMLCanvasElement) {
           }
         }
         showDamage();
-        gl.bindBuffer(gl.ARRAY_BUFFER, nameplateFace);
-        gl.vertexAttribPointer(noticePoint, 3, gl.FLOAT, false, 20, 0);
-        gl.vertexAttribPointer(paperUv, 2, gl.FLOAT, false, 20, 12);
+        bindFaces(nameplateFace);
 
         function billboard(
           texture: WebGLTexture,
@@ -844,6 +949,28 @@ export function createRenderer(canvas: HTMLCanvasElement) {
           drawBillboard(x, z, bottom, halfWidth, height);
         }
 
+        if (
+          nearPope &&
+          frame &&
+          caption &&
+          frame.age >= 0.24 &&
+          frame.strike < 0.12
+        ) {
+          const size = Math.min(1.5, popeDistance * aspect * 0.42);
+          billboard(caption, POPE.x, POPE.z, POPE.y + 2.14, size, size);
+        } else if (nearPope && !frame) {
+          const label = nameTexture('pope', 4, 'The Pope');
+          const size = Math.min(1, popeDistance * aspect * 0.31);
+          if (label)
+            billboard(
+              label.texture,
+              POPE.x,
+              POPE.z,
+              POPE.y + 2.3,
+              label.halfWidth * size,
+              0.225 * size,
+            );
+        }
         for (const avatar of photographing ? [] : nearby) {
           const labelY =
             avatar.y + (avatar.king ? 1.82 * avatarScaleFor(avatar) : 1.63);
@@ -901,6 +1028,23 @@ export function createRenderer(canvas: HTMLCanvasElement) {
         gl.disableVertexAttribArray(noticePoint);
         gl.disableVertexAttribArray(paperUv);
       }
+      // Halos fade out at 60 units. The front lanterns are 44 from the Pope.
+      if (popeDistance < 104) {
+        gl.useProgram(glowProgram);
+        camera(glowUniforms);
+        gl.uniform1f(glowHeight, height);
+        gl.uniform1f(glowTime, time);
+        gl.bindBuffer(gl.ARRAY_BUFFER, glowBuffer);
+        gl.enableVertexAttribArray(glowLamp);
+        gl.vertexAttribPointer(glowLamp, 4, gl.FLOAT, false, 16, 0);
+        gl.depthMask(false);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+        gl.drawArrays(gl.POINTS, 0, lights.length / 4);
+        gl.disable(gl.BLEND);
+        gl.depthMask(true);
+        gl.disableVertexAttribArray(glowLamp);
+      }
       if (crownLocation && !photographing) {
         gl.useProgram(beaconProgram);
         camera(beaconUniforms);
@@ -925,19 +1069,37 @@ export function createRenderer(canvas: HTMLCanvasElement) {
         gl.disableVertexAttribArray(beaconPoint);
         gl.disableVertexAttribArray(beaconUv);
       }
-      if (shots.some(({ path }) => path)) {
-        const data = shotEffectsMesh(shots, view, time);
-        gl.useProgram(worldProgram);
-        camera(worldUniforms);
+      const drawEffect = (
+        data: Float32Array,
+        program: WebGLProgram,
+        attributes: typeof worldAttributes,
+      ) => {
+        gl.useProgram(program);
+        camera(program === boltProgram ? boltUniforms : worldUniforms);
         gl.bindBuffer(gl.ARRAY_BUFFER, shotBuffer);
         gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
         gl.disable(gl.CULL_FACE);
-        for (const attr of worldAttributes) gl.enableVertexAttribArray(attr);
-        mesh(shotBuffer, data.length / 7, worldAttributes);
-        for (const attr of worldAttributes) gl.disableVertexAttribArray(attr);
+        for (const attr of attributes) gl.enableVertexAttribArray(attr);
+        mesh(shotBuffer, data.length / 7, attributes);
+        for (const attr of attributes) gl.disableVertexAttribArray(attr);
         gl.enable(gl.CULL_FACE);
+      };
+      if (!frame?.closeup && shots.some(({ path }) => path)) {
+        drawEffect(
+          shotEffectsMesh(shots, view, time),
+          worldProgram,
+          worldAttributes,
+        );
       }
-      if (showHeldGun && !photographing) {
+      if (frame && !frame.closeup && frame.strike > -0.5) {
+        gl.depthMask(false);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE);
+        drawEffect(lightningMesh(frame, aspect), boltProgram, boltAttributes);
+        gl.disable(gl.BLEND);
+        gl.depthMask(true);
+      }
+      if (showHeldGun && !photographing && !(frame?.ownShot && frame.furious)) {
         gl.clear(gl.DEPTH_BUFFER_BIT);
         gl.useProgram(worldProgram);
         gl.uniform3f(worldUniforms.eye, 0, 0, 0);
@@ -962,6 +1124,25 @@ export function createRenderer(canvas: HTMLCanvasElement) {
             worldAttributes,
           );
         for (const attr of worldAttributes) gl.disableVertexAttribArray(attr);
+      }
+      if (frame?.ownShot && frame.furious && caption) {
+        gl.disable(gl.DEPTH_TEST);
+        gl.useProgram(comicProgram);
+        gl.uniform1f(comicAge, frame.age);
+        gl.uniform1f(comicStrike, frame.strike);
+        gl.uniform1f(comicAspect, aspect);
+        gl.uniform1f(comicEyeX, frame.eyeX);
+        gl.uniform1f(comicMotion, reducedMotion.matches ? 0 : 1);
+        gl.bindTexture(gl.TEXTURE_2D, caption);
+        gl.bindBuffer(gl.ARRAY_BUFFER, screen);
+        gl.enableVertexAttribArray(comicPosition);
+        gl.vertexAttribPointer(comicPosition, 2, gl.FLOAT, false, 0, 0);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.disable(gl.BLEND);
+        gl.disableVertexAttribArray(comicPosition);
+        gl.enable(gl.DEPTH_TEST);
       }
     },
   };

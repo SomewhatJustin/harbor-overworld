@@ -17,13 +17,18 @@ import {
 import { SortPostsBy } from '../../../packages/js-core/src/proto/polycentric/v2/search.ts';
 
 export { PostContent, postAttachments } from '../src/data/post-media.ts';
+export { POPE } from '../src/world/cathedral.ts';
 export { createCrown } from '../src/world/crown.ts';
 export {
   DELIVERY_DURATION_MS,
   DELIVERY_HOUR_MS,
 } from '../src/world/lighthouse-delivery.ts';
 export { EYE_HEIGHT, RESPAWN_RADIUS } from '../src/world/movement.ts';
-export { HIT_LINES } from '../src/world/presence-protocol.ts';
+export {
+  HIT_LINES,
+  POPE_RESPAWN_MS,
+  POPE_STRIKE_MS,
+} from '../src/world/presence-protocol.ts';
 export { ground, SPAWN, WATER } from '../src/world/terrain.ts';
 const author = 'ab'.repeat(32);
 export const resetTime = Date.parse('2026-11-20T09:00:00.000Z');

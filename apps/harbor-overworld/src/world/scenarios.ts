@@ -1,3 +1,4 @@
+import { CATHEDRAL, POPE } from './cathedral.ts';
 import { SEAPLANE_BOARDING } from './flight.ts';
 import {
   DELIVERY_DURATION_MS,
@@ -16,6 +17,8 @@ type Segment = {
   frames: number;
   forward?: number;
   sideways?: number;
+  look?: number;
+  turn?: number;
   jump?: boolean;
   ascend?: boolean;
   sprint?: boolean;
@@ -26,8 +29,10 @@ type Scenario = {
   z: number;
   floor?: number;
   yaw?: number;
+  pitch?: number;
   stations?: number;
   king?: boolean;
+  shootAtEnd?: boolean;
   segments: readonly Segment[];
 };
 
@@ -41,7 +46,64 @@ const sprint: Scenario = {
   segments: [{ frames: 90, forward: 1, sprint: true }],
 };
 
+function cathedralAisle(side: 1 | -1): Scenario {
+  const organ = side === -1;
+  return {
+    label: organ ? 'Cathedral pipe organ' : 'Cathedral votive chapel',
+    x: CATHEDRAL.x - 6,
+    z: CATHEDRAL.z,
+    yaw: -Math.PI / 2,
+    pitch: 0.12,
+    segments: [
+      { frames: 98, sideways: side },
+      { frames: 268, forward: 1 },
+      { frames: 60, turn: (side * Math.PI) / 3.2, look: organ ? 0.23 : -0.12 },
+      { frames: 26, forward: 1 },
+    ],
+  };
+}
+
 export const scenarios = {
+  pope: {
+    label: 'The Pope strikes back',
+    x: POPE.x + 10,
+    z: POPE.z,
+    yaw: -Math.PI / 2,
+    pitch: 0,
+    king: true,
+    shootAtEnd: true,
+    segments: [{ frames: 60, forward: 1, look: -0.33 }, { frames: 38 }],
+  },
+  cathedral: {
+    label: 'Cathedral walk to the Pope',
+    ...SPAWN,
+    yaw: -Math.PI / 2,
+    pitch: 0.34,
+    segments: [
+      { frames: 142, forward: 1, sprint: true },
+      { frames: 90, forward: 1, sprint: true, look: -0.14 },
+      { frames: 308, forward: 1 },
+      { frames: 89, forward: 1, look: -0.117 },
+    ],
+  },
+  'cathedral-aisle': cathedralAisle(1),
+  'cathedral-organ': cathedralAisle(-1),
+  'cathedral-gallery': {
+    label: 'Cathedral choir gallery',
+    x: CATHEDRAL.x - 7.7,
+    z: CATHEDRAL.z - 9.15,
+    yaw: Math.PI / 2,
+    pitch: 0.22,
+    segments: [
+      { frames: 96, forward: 1 },
+      { frames: 60, turn: Math.PI / 3.2 },
+      { frames: 34, forward: 1 },
+      { frames: 60, turn: Math.PI / 3.2 },
+      { frames: 46, forward: 1 },
+      { frames: 82, sideways: -1, look: -0.19 },
+      { frames: 7, forward: 1 },
+    ],
+  },
   'lighthouse-delivery': {
     label: 'Watch the lighthouse post delivery',
     x: DELIVERY_SOURCE.x,
@@ -196,8 +258,9 @@ export function scenarioView({
   z,
   floor = ground(x, z),
   yaw = 0,
+  pitch = 0,
 }: Scenario) {
-  return { x, y: floor + EYE_HEIGHT, z, yaw, pitch: 0 };
+  return { x, y: floor + EYE_HEIGHT, z, yaw, pitch };
 }
 
 export function lighthouseDemoCamera(elapsed: number) {
@@ -244,6 +307,8 @@ export function* replayScenario(
         {
           forward: segment.forward ?? 0,
           sideways: segment.sideways ?? 0,
+          look: segment.look,
+          turn: segment.turn,
           ascend: scenario.king && segment.ascend,
           sprint: segment.sprint,
           king: scenario.king,

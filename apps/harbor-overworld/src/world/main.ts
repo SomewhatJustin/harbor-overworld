@@ -16,6 +16,7 @@ import { decodePostBundle, eventKeyFromId, type PostData } from '../data/posts';
 import { coatIndex, COATS } from './avatar';
 import { bindBoat } from './boat';
 import { shouldRejoinWorld, watchWorldUpdates } from './build';
+import { CATHEDRAL } from './cathedral';
 import { bindIdentityDialog } from './connect';
 import { createControls, POINTER_DEGREES } from './controls';
 import { createCrown } from './crown';
@@ -61,10 +62,12 @@ import {
   placementChallenge,
   type PostLocation,
   type Respawn,
+  POPE_RESPAWN_MS,
+  PRESENCE_INTERVAL,
   plotDay,
   postExpired,
   SHOT_INTERVAL,
-  type ShotPath,
+  type ShotResult,
 } from './presence-protocol';
 import { loadProfile } from '../data/profile';
 import { fetchOnce } from '../data/query';
@@ -73,6 +76,7 @@ import { RobotCrew } from './robots';
 import { lighthouseDemoCamera } from './scenarios';
 import { bindSeaplane } from './seaplane';
 import { SHOT_EFFECT_DURATION, type ShotEffect } from './shot-effects';
+import type { PopeReaction } from './pope-reaction';
 import { traceShot } from './shot-trace';
 import {
   DOCK,
@@ -184,6 +188,7 @@ const worldAudio = createWorldAudio((blocked) => {
 });
 enableSound.addEventListener('click', () => worldAudio.unlock());
 let shotEffects: ShotEffect[] = [];
+let popeReaction: PopeReaction | undefined;
 let postMarks: PostMark[] = [];
 let lastDriven: VehicleKind | undefined;
 const lighthouse = createLighthouseScene(({ id, paper }) => {
@@ -249,6 +254,7 @@ function respawnPlayer(
   spot: { x: number; z: number } | undefined,
   cause?: Respawn['cause'],
 ) {
+  if (popeReaction?.ownShot) popeReaction = undefined;
   boat.reset();
   plane.reset();
   const view = respawnView();
@@ -258,7 +264,9 @@ function respawnPlayer(
   announce(
     cause === 'shark'
       ? 'The land shark got you. You respawned at the harbor.'
-      : 'You respawned at the harbor.',
+      : cause === 'lightning'
+        ? 'The Pope struck you with lightning. You respawned at the harbor.'
+        : 'You respawned at the harbor.',
   );
 }
 let renderer: ReturnType<typeof createRenderer> | undefined;
@@ -1361,7 +1369,7 @@ function shootOnce() {
     !presence.shoot({ yaw: view.yaw, pitch: view.pitch, kingScale }) &&
     soloCrown
   ) {
-    const { path, target, sharkHit } = traceShot(
+    const { target, ...shot } = traceShot(
       { ...view, y: view.y - EYE_HEIGHT, id: 1 },
       { type: 'shoot', yaw: view.yaw, pitch: view.pitch, kingScale },
       soloRobots?.targets ?? [],
@@ -1379,21 +1387,25 @@ function shootOnce() {
         shark: soloShark?.pose,
       },
     );
-    if (sharkHit) soloShark?.shoot();
+    if (shot.sharkHit) soloShark?.shoot();
     else soloRobots?.shoot(target);
-    showGunshot(path, true, undefined, sharkHit);
+    showGunshot({ ...shot, shooter: 1 }, true);
   }
 }
 
 function showGunshot(
-  path: ShotPath | undefined,
+  { path, shooter, sharkHit, popeHit }: ShotResult,
   ownShot: boolean,
   line?: number,
-  sharkHit = false,
 ) {
-  shotEffects.push({ at: performance.now() / 1000, path, ownShot });
-  worldAudio.playShot(line, sharkHit);
-  if (isPostMark(path?.postMark)) {
+  const now = performance.now();
+  shotEffects.push({ at: now / 1000, path, ownShot });
+  if (popeHit) {
+    popeReaction = { at: now, ownShot, shooter, muzzle: path.start };
+    if (ownShot) nextShot = now + POPE_RESPAWN_MS;
+  }
+  worldAudio.playShot(line, sharkHit, popeHit);
+  if (isPostMark(path.postMark)) {
     updatePostMarks([...postMarks.slice(1 - POST_MARK_LIMIT), path.postMark]);
   }
 }
@@ -1584,6 +1596,18 @@ function makeChart(
   for (const landmark of LANDMARKS) {
     const px = Math.round((landmark.x - x) * scale);
     const pz = Math.round((landmark.z - z) * scale);
+    if (!ocean && landmark === CATHEDRAL) {
+      // Show the outline and central aisle at the same scale as the coast.
+      base.fillStyle = '#303944';
+      base.fillRect(px - 37 * scale, pz - 11 * scale, 38 * scale, 22 * scale);
+      base.fillRect(px - 31 * scale, pz - 16 * scale, 8 * scale, 32 * scale);
+      base.fillStyle = '#c2af87';
+      base.fillRect(px - 36 * scale, pz - 1, 48 * scale, 2);
+      base.fillStyle = '#ffdf8d';
+      base.fillRect(px - 14, pz - 4, 2, 9);
+      base.fillRect(px - 16, pz - 2, 6, 2);
+      continue;
+    }
     base.fillStyle = '#d9dac6';
     base.fillRect(px - 1, pz, 3, 1);
     base.fillRect(px, pz - 1, 1, 3);
@@ -1736,6 +1760,20 @@ function start() {
     if (worldPosts.size) prunePlacements(Date.now());
     const dt = Math.min(0.05, (time - previous) / 1000);
     previous = time;
+    if (popeReaction) {
+      const elapsed = time - popeReaction.at;
+      // Keep the fade until the server moves the King on its next tick.
+      // Bound the wait if the connection drops during the strike.
+      if (soloCrown && popeReaction.ownShot && elapsed >= POPE_RESPAWN_MS) {
+        respawnPlayer(undefined, 'lightning');
+      } else if (
+        elapsed >=
+        POPE_RESPAWN_MS + (popeReaction.ownShot ? PRESENCE_INTERVAL * 3 : 0)
+      ) {
+        popeReaction = undefined;
+      }
+    }
+    game.classList.toggle('struck', !!popeReaction?.ownShot);
     const exploring = entered && !chatPanel.open && !connectPanel.open;
     const crown = updateCrown(time);
     const collisions = {
@@ -1757,7 +1795,7 @@ function start() {
     if (
       !flying &&
       !boating &&
-      (!exploring || !playground?.step(time, collisions, kingMode))
+      (!exploring || !playground?.step(time, collisions, kingMode, crown))
     ) {
       player.step(time, dt, movementInput, collisions);
     }
@@ -1781,6 +1819,7 @@ function start() {
     worldAudio.setSharkInWater(
       entered && shark?.inWater === true && !shark.dying,
     );
+    if (exploring && !flying && !boating) worldAudio.visitCathedral(view);
     const extraEyeHeight = kingMode ? EYE_HEIGHT * (kingScale - 1) : 0;
     const demoElapsed = lighthouseDemo
       ? (time - lighthouseDemo.start) * 2.6
@@ -1857,6 +1896,7 @@ function start() {
       shotEffects,
       delivery.motion,
       photographing,
+      popeReaction,
     );
     if (photographing) {
       const context = preview.getContext('2d');

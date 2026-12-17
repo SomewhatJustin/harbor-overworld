@@ -1,8 +1,16 @@
+import {
+  addCathedral,
+  CATHEDRAL,
+  cathedralElevation,
+  cathedralGrounds,
+  cathedralStairs,
+} from './cathedral.ts';
+
 export const SPAWN = { x: 0.5, z: 17.5 };
 export const LIGHTHOUSE = { x: 26.5, z: -37.5 };
 export const SOUTH_ARCH = { x: -17.5, z: 44.5 };
 export const SOUTH_BEACON = { x: 22.5, z: 65.5 };
-export const LANDMARKS = [LIGHTHOUSE, SOUTH_ARCH, SOUTH_BEACON];
+export const LANDMARKS = [LIGHTHOUSE, SOUTH_ARCH, SOUTH_BEACON, CATHEDRAL];
 export const DOCK = { start: 6, end: 17.3, z: 19.4, halfWidth: 1.1, deck: 2 };
 type Station = readonly [x: number, z: number, sideways?: boolean];
 export const STATIONS: readonly Station[] = [
@@ -30,6 +38,10 @@ export const STATIONS: readonly Station[] = [
 export const NOTICE = { width: 2.34, height: 1.64, bottom: 0.9, face: 0.158 };
 
 const ROUTES = [
+  [
+    [SPAWN.x, SPAWN.z],
+    [CATHEDRAL.x + 12, CATHEDRAL.z],
+  ],
   [
     [0.5, 29],
     [0.5, 17.5],
@@ -177,12 +189,14 @@ function terrainHeight(x: number, z: number) {
   const trailLevel = 4.65 + 0.7 * Math.sin(z * 0.13);
   const height =
     trailLevel + (hills + nearerHills + mountains - trailLevel) * trailBlend;
-  return Math.max(2, Math.floor(Math.min(height, 1 + coast * 0.78)));
+  const level = Math.max(2, Math.floor(Math.min(height, 1 + coast * 0.78)));
+  return cathedralElevation(x, z, level);
 }
 
 const { minX, maxX, minZ, maxZ } = ISLAND_BOUNDS;
 const WIDTH = maxX - minX;
-const heights = new Uint8Array(WIDTH * (maxZ - minZ));
+// The cathedral approach has quarter-block treads.
+const heights = new Float32Array(WIDTH * (maxZ - minZ));
 for (let z = minZ; z < maxZ; z++) {
   for (let x = minX; x < maxX; x++) {
     heights[(z - minZ) * WIDTH + x - minX] = terrainHeight(x + 0.5, z + 0.5);
@@ -190,6 +204,11 @@ for (let z = minZ; z < maxZ; z++) {
 }
 
 export function ground(x: number, z: number) {
+  return cathedralStairs(x, z) ?? blockHeight(x, z);
+}
+
+// The terrain mesh stays on its unit grid beneath the finer tower stairs.
+function blockHeight(x: number, z: number) {
   x = Math.floor(x);
   z = Math.floor(z);
   if (x < minX || x >= maxX || z < minZ || z >= maxZ) return 0;
@@ -518,13 +537,14 @@ export function makeTerrain() {
   const { x: lightX, z: lightZ } = LIGHTHOUSE;
   for (let z = minZ; z < maxZ; z++) {
     for (let x = minX; x < maxX; x++) {
-      const y = ground(x, z);
+      const y = blockHeight(x, z);
       if (!y) continue;
       const n = noise(x, z);
       const trail = trailDistance(x + 0.5, z + 0.5);
       const coast = y < 4 && coastDistance(x + 0.5, z + 0.5) < 4.2;
       const rocky = y >= 19 && n > 0.28;
       const onTrail = trail < 1.37 + n * 0.38;
+      const paving = cathedralGrounds(x + 0.5, z + 0.5);
       const top = coast
         ? sand
         : onTrail
@@ -536,7 +556,8 @@ export function makeTerrain() {
               : grass;
       const relief = Math.min(
         0.18,
-        Math.max(0, ground(x - 1, z) - y, ground(x, z + 1) - y) * 0.063,
+        Math.max(0, blockHeight(x - 1, z) - y, blockHeight(x, z + 1) - y) *
+          0.063,
       );
       const tone = 0.94 + n * 0.19 - relief;
       mesh.quad(
@@ -544,12 +565,12 @@ export function makeTerrain() {
         [x + 1, y, z + 1],
         [x + 1, y, z],
         [x, y, z],
-        top,
+        paving ?? top,
         0,
         tone,
       );
-      const side = coast ? sand : rocky ? shale : clay;
-      let b = ground(x, z + 1);
+      const side = paving ?? (coast ? sand : rocky ? shale : clay);
+      let b = blockHeight(x, z + 1);
       if (b < y)
         mesh.quad(
           [x, b, z + 1],
@@ -560,7 +581,7 @@ export function makeTerrain() {
           2,
           tone * 0.82,
         );
-      b = ground(x, z - 1);
+      b = blockHeight(x, z - 1);
       if (b < y)
         mesh.quad(
           [x + 1, b, z],
@@ -571,7 +592,7 @@ export function makeTerrain() {
           2,
           tone * 0.67,
         );
-      b = ground(x + 1, z);
+      b = blockHeight(x + 1, z);
       if (b < y)
         mesh.quad(
           [x + 1, b, z + 1],
@@ -582,7 +603,7 @@ export function makeTerrain() {
           2,
           tone * 0.94,
         );
-      b = ground(x - 1, z);
+      b = blockHeight(x - 1, z);
       if (b < y)
         mesh.quad(
           [x, b, z],
@@ -594,6 +615,7 @@ export function makeTerrain() {
           tone * 0.62,
         );
       if (
+        paving ||
         coast ||
         rocky ||
         trail < 2 ||
@@ -627,6 +649,7 @@ export function makeTerrain() {
   addDock(mesh, obstacles);
   addStoneArch(mesh, obstacles);
   addSouthBeacon(mesh, obstacles);
+  const { glass, lights } = addCathedral(mesh, obstacles);
   obstacles.push({
     x: lightX,
     z: lightZ,
@@ -650,7 +673,12 @@ export function makeTerrain() {
     [0.19, 0.37, 0.39],
     1,
   );
-  return { vertices: new Float32Array(mesh.vertices), obstacles };
+  return {
+    vertices: new Float32Array(mesh.vertices),
+    obstacles,
+    glass,
+    lights,
+  };
 }
 
 export function makeStations(count: number) {

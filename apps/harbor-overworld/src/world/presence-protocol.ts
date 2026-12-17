@@ -13,6 +13,10 @@ export const OVERWORLD_APPLICATION = 'how.justin.harbor-overworld';
 export const POST_LIFETIME_MS = 60_000;
 export const CROWN_DURATION = 60_000;
 export const SHOT_INTERVAL = 450;
+// The eyes flare before the bolt connects. Leave the King in the scene
+// through the shock, then use the regular harbor respawn.
+export const POPE_STRIKE_MS = 1350;
+export const POPE_RESPAWN_MS = 2050;
 export const HIT_LINES = [
   'Ouch that hurt',
   'my leg!',
@@ -49,7 +53,7 @@ export type Respawn = {
   spawnRevision: number;
   x: number;
   z: number;
-  cause?: 'shark';
+  cause?: 'shark' | 'lightning';
 };
 export type ShotPoint = readonly [number, number, number];
 export type ShotPath = {
@@ -58,11 +62,14 @@ export type ShotPath = {
   impact: boolean;
   postMark?: PostMark;
 };
-export type Gunshot = {
-  type: 'gunshot';
+export type ShotResult = {
   shooter: number;
   sharkHit?: true;
+  popeHit?: true;
   path: ShotPath;
+};
+export type Gunshot = ShotResult & {
+  type: 'gunshot';
   hit?: { id: number; line: number; respawn?: Respawn };
 };
 
@@ -211,7 +218,7 @@ export type PresenceMessage =
     }
   | { type: 'post-marks'; marks: PostMark[] }
   | Gunshot
-  | { type: 'shark-hit'; respawn: Respawn }
+  | { type: 'shark-hit' | 'lightning-hit'; respawn: Respawn }
   | {
       type: 'players';
       players: Player[];

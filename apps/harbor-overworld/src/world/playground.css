@@ -15,3 +15,35 @@
 .playground-controls a {
   color: inherit;
 }
+
+/* Keep the center of the view and the touch map clear during replays. */
+.entered .playground-controls {
+  max-width: min(100vw - 11rem, max(12.5rem, 50vw - 7rem));
+}
+
+.playground-controls select {
+  max-width: 100%;
+}
+
+@media (max-width: 370px) {
+  .touch-input.entered .playground-controls {
+    left: 0.5rem;
+    max-width: 35vw;
+  }
+
+  .touch-input .map {
+    max-width: 35vw;
+  }
+
+  .touch-input .map-footer {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-height: 565px) {
+  #overworld:not(.entered) .playground-controls {
+    top: auto;
+    bottom: 1rem;
+    max-width: max(13rem, 100vw - 15rem);
+  }
+}

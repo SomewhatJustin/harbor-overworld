@@ -26,7 +26,7 @@ import {
   type KingScale,
   ROOM_CAPACITY,
   type Shoot,
-  type ShotPath,
+  type ShotResult,
 } from './presence-protocol';
 import type { PlanePose } from './flight';
 import type { SharkPose } from './land-shark';
@@ -177,12 +177,7 @@ export function createPresence(
   onLighthousePage: (page: LighthouseArchivePage) => void,
   onPostMarks: (marks: PostMark[]) => void,
   onCrown: (crown: LocalCrown | undefined) => void,
-  onGunshot: (
-    path: ShotPath,
-    ownShot: boolean,
-    line?: number,
-    sharkHit?: boolean,
-  ) => void,
+  onGunshot: (shot: ShotResult, ownShot: boolean, line?: number) => void,
   onRespawn: (
     spot: { x: number; z: number } | undefined,
     cause?: Respawn['cause'],
@@ -255,7 +250,10 @@ export function createPresence(
         Number.isFinite(value.z)
         ? { x: value.x, z: value.z }
         : undefined,
-      'cause' in value && value.cause === 'shark' ? 'shark' : undefined,
+      'cause' in value &&
+        (value.cause === 'shark' || value.cause === 'lightning')
+        ? value.cause
+        : undefined,
     );
     return true;
   }
@@ -302,7 +300,7 @@ export function createPresence(
 
       if (
         id !== undefined &&
-        message.type === 'shark-hit' &&
+        (message.type === 'shark-hit' || message.type === 'lightning-hit') &&
         'respawn' in message
       ) {
         const update = message.respawn;
@@ -346,10 +344,20 @@ export function createPresence(
             sendPose(connection);
         }
         onGunshot(
-          message.path,
+          {
+            shooter: message.shooter,
+            path: message.path,
+            sharkHit:
+              'sharkHit' in message && message.sharkHit === true
+                ? true
+                : undefined,
+            popeHit:
+              'popeHit' in message && message.popeHit === true
+                ? true
+                : undefined,
+          },
           message.shooter === id,
           line,
-          'sharkHit' in message && message.sharkHit === true,
         );
         return;
       }

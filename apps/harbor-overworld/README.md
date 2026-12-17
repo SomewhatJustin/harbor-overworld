@@ -22,6 +22,13 @@ Follow the trail south from the harbor to loop through the stone arch or
 take the coastal fork to the lookout beacon. Both routes have noticeboard
 sites, and pale crosses on the minimap mark the landmarks.
 
+Take the west trail from spawn to the cathedral, marked by a gold cross
+on the coast map. Listen for the bells as you approach the steps. Walk
+through the open doors and follow the red carpet to meet the Pope at the
+altar. Visit the votive chapel in the north transept or walk up to the pipe
+organ in the south to hear it play. Turn back toward the entrance from
+either side aisle to find the tower stairs up to the choir gallery.
+
 Five minutes before each hour, the eligible post with the most reactions
 appears on the small southern lighthouse. On the hour, the room rechecks the
 winner and a robot tows it to the tall northern lighthouse. A new build starts
@@ -46,8 +53,7 @@ Its orange marker shows on the map, and its splashing is audible anywhere in
 the room while it swims. Contact sends you back to harbor spawn. The King can
 shoot it and the shark screams before respawning offshore.
 
-Every respawn, from the shark or a King's shot, lands at a random spot within
-3.5 blocks of harbor spawn.
+Every respawn lands at a random spot within 3.5 blocks of harbor spawn.
 
 Follow the gold beacon and walk into the crown to become King for one
 minute. The room shows who is King and how much time remains. The crown
@@ -60,6 +66,12 @@ tap **Shoot**. A hit sends the other player back to their harbor spawn.
 Everyone in the room hears shots and hit reactions from anywhere on the map.
 Shooting a noticeboard or a landed post leaves a mark that other players
 can see.
+
+Shoot the Pope in the cathedral and his eyes flare red. After “NANI???”
+he calls down lightning on the King, who respawns at the harbor with
+the original crown timer still running. Nearby players can watch the
+strike, and the whole room hears the thunder.
+
 The [sound effects credits](public/sounds/CREDITS.txt) include the original
 Wilhelm scream.
 
@@ -101,6 +113,17 @@ ahead of spawn and a practice target farther down the trail.
 Open `/?scene=seaplane` to start beside the parked seaplane.
 
 Open `/?scene=lighthouse-delivery` to watch a sample post make the trip.
+
+Open `/?scene=cathedral` to face the cathedral from spawn. Select **Replay**
+and enter the world to walk to the Pope. The `/?scene=cathedral-aisle`
+replay follows the north aisle to the chapel. Use `/?scene=cathedral-organ`
+to hear the pipe organ in the south transept or `/?scene=cathedral-gallery`
+to climb the north tower stairs.
+
+Open `/?scene=pope&replay=1` and enter the world to see the Pope strike
+back. The replay collects the practice crown when it becomes available,
+walks toward the altar, aims, and fires. A second player can watch from
+the side of the aisle using `/?scene=pope` without replay.
 
 ```sh
 pnpm --filter harbor-overworld test:movement

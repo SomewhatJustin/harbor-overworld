@@ -14,6 +14,7 @@ import {
   isPose,
   isShoot,
   parseMessage,
+  POPE_RESPAWN_MS,
   PRESENCE_INTERVAL,
   PRESENCE_PATH,
   type NamedPose,
@@ -65,6 +66,7 @@ type Client = {
   nextPlacement: number;
   nextLighthouseRead: number;
   nextShot: number;
+  lightningAt?: number;
   spawnRevision: number;
   respawnPending?: Respawn;
 };
@@ -105,7 +107,9 @@ export function attachPresence(
     }
   }
 
-  let detachedKing: { session: string; id: number; name?: string } | undefined;
+  let detachedKing:
+    | { session: string; id: number; name?: string; lightningAt?: number }
+    | undefined;
   let nextId = 1;
   const marks: PostMark[] = [];
   const shark = createLandShark();
@@ -156,7 +160,12 @@ export function attachPresence(
   function retainReign(session: string, client: Client) {
     const state = crown.state;
     if ('holder' in state && state.holder === client.id) {
-      detachedKing = { session, id: client.id, name: client.pose?.name };
+      detachedKing = {
+        session,
+        id: client.id,
+        name: client.pose?.name,
+        lightningAt: client.lightningAt,
+      };
     }
   }
 
@@ -164,6 +173,8 @@ export function attachPresence(
     const state = crown.state;
     if (
       !client.pose ||
+      client.lightningAt !== undefined ||
+      client.respawnPending ||
       !('holder' in state) ||
       state.holder !== client.id ||
       now >= state.expiresAt ||
@@ -176,7 +187,7 @@ export function attachPresence(
     players.push(...robots.targets);
     const { posts } = plots.placements();
     const plot = plots.snapshot();
-    const { path, target, sharkHit } = traceShot(
+    const { path, target, sharkHit, popeHit } = traceShot(
       { ...client.pose, id: client.id },
       aim,
       players,
@@ -197,7 +208,13 @@ export function attachPresence(
       shooter: client.id,
       path,
       sharkHit,
+      popeHit,
     };
+    if (popeHit) {
+      client.lightningAt = now + POPE_RESPAWN_MS;
+      broadcast(shot);
+      return;
+    }
     if (sharkHit) {
       shark.shoot();
       broadcast(shot);
@@ -226,6 +243,7 @@ export function attachPresence(
   }
 
   function respawn(client: Client, pose: NamedPose, cause?: Respawn['cause']) {
+    client.lightningAt = undefined;
     const { x, y, z, yaw } = respawnView();
     client.pose = { ...pose, x, y: y - EYE_HEIGHT, z, yaw };
     releaseVehicles(client.id);
@@ -284,6 +302,7 @@ export function attachPresence(
         updatedAt: now,
         nextPlacement: 0,
         nextShot: 0,
+        lightningAt: previous?.lightningAt ?? returningKing?.lightningAt,
         spawnRevision: previous?.respawnPending ? previous.spawnRevision : 0,
         respawnPending: previous?.respawnPending,
         nextLighthouseRead: 0,
@@ -439,6 +458,17 @@ export function attachPresence(
         releaseVehicles(client.id);
         retainReign(session, client);
         ws.terminate();
+      } else if (
+        client.pose &&
+        client.lightningAt !== undefined &&
+        now >= client.lightningAt
+      ) {
+        // Resolve against the original shooter, even if the crown has
+        // changed hands while the Pope was charging up.
+        broadcast({
+          type: 'lightning-hit',
+          respawn: respawn(client, client.pose, 'lightning'),
+        });
       }
     }
 

@@ -397,6 +397,12 @@ a {
 #overworld:has(dialog[open]) .crosshair {
   visibility: hidden;
 }
+
+/* Keep the two-second reaction unobstructed for the King. */
+#overworld.struck > :not(#world, dialog) {
+  opacity: 0;
+  pointer-events: none;
+}
 .welcome {
   position: absolute;
   left: clamp(36px, 7vw, 124px);
@@ -865,6 +871,25 @@ button.text-link {
 }
 .touch-input:not(.entered) .hud-bottom {
   display: none;
+}
+.touch-input #king-status {
+  max-width: min(39vw, 25rem);
+  font-size: 15px;
+}
+/* Keep the touch map clear of the countdown and Size button. */
+.touch-input:has(#king-status:not([hidden])) .hud-bottom {
+  top: calc(212px + var(--safe-top));
+}
+@media (max-height: 480px) and (orientation: landscape) {
+  .touch-input:has(#king-status:not([hidden])) .hud-bottom {
+    top: max(109px, calc(var(--safe-top) + 98px));
+  }
+  .touch-input :is(#king-size, #king-status) {
+    margin-right: 148px;
+    max-width: 20vw;
+    padding: 5px 7px;
+    font-size: 13px;
+  }
 }
 .touch-input #minimap {
   width: clamp(85px, 19vw, 115px);

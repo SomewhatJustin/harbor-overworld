@@ -1,5 +1,6 @@
 import type { RunControl } from './controls';
 import type { CollisionScene, createPlayerMovement } from './movement';
+import type { CrownLocation } from './presence-protocol';
 import './playground.css';
 import {
   replayScenario,
@@ -90,10 +91,21 @@ export function setupPlayground(
     get replaying() {
       return replaying && !done;
     },
-    step(time: number, collisions: CollisionScene, king: boolean) {
+    step(
+      time: number,
+      collisions: CollisionScene,
+      king: boolean,
+      crown?: CrownLocation,
+    ) {
       if (done || !scenario) return false;
       if (scenario.king && !king) {
         if (run) done = true;
+        // This replay needs a real server-confirmed shot. Collect the
+        // available practice crown and wait for the room to award it.
+        else if (scenario.shootAtEnd && crown) {
+          player.reset(scenarioView({ ...scenario, ...crown }));
+          return true;
+        }
         return false;
       }
       replaying = true;
@@ -107,6 +119,7 @@ export function setupPlayground(
       while (time >= nextFrame) {
         if (run.next().done) {
           done = true;
+          if (scenario.shootAtEnd) runControl('shoot');
           break;
         }
         nextFrame += 1000 / 60;

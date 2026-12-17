@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { CATHEDRAL, POPE } from './cathedral.ts';
 import { fly, parkedPlane } from './flight.ts';
 import { createLandShark, LAND_SHARK_SPEED } from './land-shark.ts';
 import {
@@ -10,7 +11,9 @@ import {
   deliveryPose,
 } from './lighthouse-delivery.ts';
 import { createLighthouseScene } from './lighthouse-scene.ts';
+import { lightningMesh, reactionFrame } from './pope-reaction.ts';
 import { visibleDrop } from './post-marks.ts';
+import { POPE_STRIKE_MS } from './presence-protocol.ts';
 import { choosePatrol } from './lookout-model.ts';
 import { sharkHitDepth } from './shot-ray.ts';
 import { traceShot } from './shot-trace.ts';
@@ -198,6 +201,204 @@ test('the southern path passes through the arch', () => {
   const scene = scenarios['south-arch'];
   const view = replay(scene).at(-1);
   assert.ok(view.z > scene.z + 6);
+});
+
+test('the west trail leads up the steps and through the cathedral doors to the Pope', () => {
+  const scene = { ...scenarios.cathedral, stations: STATIONS.length };
+  const frames = replay(scene);
+  assert.equal(scene.x, SPAWN.x);
+  for (const [i, frame] of frames.entries()) {
+    assert.ok(frame.x < (frames[i - 1] ?? scene).x, 'clear route from spawn');
+    assert.ok(Math.abs(frame.z - CATHEDRAL.z) < 0.01);
+  }
+  const visitor = frames.at(-1);
+  assert.ok(visitor.x > POPE.x + 2 && visitor.x < POPE.x + 4);
+  assert.ok(Math.abs(visitor.y - EYE_HEIGHT - CATHEDRAL.y) < 1e-6);
+  const contact = replay({
+    ...scene,
+    segments: [...scene.segments, { frames: 80, forward: 1 }],
+  }).at(-1);
+  assert.ok(contact.x > POPE.x + 0.5 && contact.x < POPE.x + 1);
+  const exit = replay({
+    ...scene,
+    segments: [...scene.segments, { frames: 430, forward: -1, sprint: true }],
+  }).at(-1);
+  assert.ok(Math.abs(exit.x - SPAWN.x) < 0.1);
+});
+
+test('both cathedral aisles connect to the transepts and the space behind the altar', () => {
+  for (const scene of [
+    scenarios['cathedral-aisle'],
+    scenarios['cathedral-organ'],
+  ]) {
+    const side = scene.segments[0].sideways;
+    const crossing = replay(scene).at(-1);
+    assert.ok(Math.abs(CATHEDRAL.z - crossing.z - side * 9.71) < 0.1);
+    assert.ok(Math.abs(CATHEDRAL.x - crossing.x - 27) < 0.1);
+    const back = replay({
+      ...scene,
+      segments: [
+        ...scene.segments.slice(0, 2),
+        { frames: 116, forward: 1 },
+        { frames: 98, sideways: -side },
+      ],
+    }).at(-1);
+    assert.ok(Math.abs(back.z - CATHEDRAL.z) < 0.1);
+    assert.ok(back.x < POPE.x - 5.8);
+  }
+});
+
+test('the King hits the Pope in the nave, with shots stopping at nearer objects', () => {
+  const scene = scenarios.pope;
+  const end = replay(scene).at(-1);
+  const from = { ...end, y: end.y - EYE_HEIGHT, id: 1 };
+  const shot = (origin, aim, targets = [], drops = []) =>
+    traceShot(
+      origin,
+      { type: 'shoot', yaw: end.yaw, kingScale: 2, pitch: end.pitch, ...aim },
+      targets,
+      obstacles,
+      { stationCount: STATIONS.length, drops },
+    );
+  const hit = shot(from);
+  assert.equal(hit.popeHit, true);
+  assert.equal(hit.path.impact, true);
+  assert.ok(Math.abs(hit.path.end[0] - POPE.x) < 0.3);
+  assert.equal(hit.target, undefined);
+  assert.equal(hit.sharkHit, undefined);
+
+  // A giant King must stand back to clear the crossing chandelier.
+  for (const kingScale of [1, 2, 5, 10]) {
+    const pitch = Math.atan2(1.1 - EYE_HEIGHT * kingScale, 7);
+    assert.ok(shot({ ...from, x: POPE.x + 7 }, { kingScale, pitch }).popeHit);
+  }
+  const overhead = shot(from, {
+    kingScale: 10,
+    pitch: Math.atan2(1.1 - 10 * EYE_HEIGHT, from.x - POPE.x),
+  });
+  assert.equal(overhead.popeHit, undefined);
+  assert.ok(overhead.path.impact && overhead.path.end[1] > POPE.y + 13);
+  // The standing room next to the mitre is not a headshot.
+  assert.equal(
+    shot({ ...from, z: POPE.z - 0.42 }, { kingScale: 1, pitch: 0 }).popeHit,
+    undefined,
+  );
+  assert.equal(shot(from, { pitch: 0 }).popeHit, undefined);
+  const bystander = { ...from, id: 2, x: POPE.x + 2 };
+  const intercepted = shot(from, { kingScale: 1, pitch: -0.12 }, [bystander]);
+  assert.equal(intercepted.target, bystander.id);
+  assert.equal(intercepted.popeHit, undefined);
+  const paper = {
+    id: 'aa',
+    x: POPE.x + 2,
+    z: POPE.z,
+    floor: POPE.y,
+    landedAt: Date.now() - 12_000,
+  };
+  const marked = shot(from, { kingScale: 1, pitch: -0.05 }, [], [paper]);
+  assert.equal(marked.path.postMark?.id, paper.id);
+  assert.equal(marked.popeHit, undefined);
+  const wall = shot(
+    { ...from, x: POPE.x, z: POPE.z + 19 },
+    { yaw: 0, kingScale: 1, pitch: 0 },
+  );
+  assert.equal(wall.popeHit, undefined);
+  assert.ok(wall.path.impact && wall.path.end[2] > POPE.z + 15);
+});
+
+test('only the shooter gets the close-up and lightning tracks the original shooter', () => {
+  const view = scenarioView(scenarios.pope);
+  const shot = { at: 1000, shooter: 3, ownShot: true, muzzle: [-64, 9, 17] };
+  const strike = 1 + POPE_STRIKE_MS / 1000 + 0.1;
+  for (const aspect of [0.46, 1.78, 2.3]) {
+    const before = reactionFrame(shot, 1, view, [], aspect, false);
+    assert.equal(before.camera, view);
+    const flare = reactionFrame(shot, 1.5, view, [], aspect, false);
+    assert.ok(flare.furious && flare.closeup);
+    assert.ok(flare.eyeX > 0 && flare.eyeX < aspect);
+    const shock = reactionFrame(shot, strike, view, [], aspect, true);
+    assert.equal(shock.camera, view); // Reduced motion skips the shake.
+    const arcs = lightningMesh(shock, aspect);
+    assert.ok(arcs.length > 0 && arcs.every(Number.isFinite));
+  }
+  const witness = { ...shot, ownShot: false };
+  const shooter = { ...POPE, x: POPE.x + 5, id: 3, king: true, kingScale: 5 };
+  const flare = reactionFrame(witness, 1.5, view, [shooter], 1, false);
+  assert.ok(flare.furious && !flare.closeup);
+  assert.equal(flare.camera, view);
+  assert.equal(flare.scale, 5);
+  // The shooter moved and the crown changed hands during the charge.
+  const moved = { ...shooter, x: shooter.x + 2, king: false };
+  const avatars = [{ ...shooter, id: 8 }, moved];
+  const shock = reactionFrame(witness, strike, view, avatars, 1, false);
+  assert.equal(shock.scale, 1);
+  assert.deepEqual(shock.target, [moved.x, moved.y + 1.48, moved.z]);
+  assert.ok(lightningMesh(shock, 1).every(Number.isFinite));
+});
+
+test('the cathedral walls, pews and columns are solid', () => {
+  const scene = scenarios['cathedral-aisle'];
+  const strafe = { frames: 180, sideways: 1 };
+  for (const [depth, min, max] of [
+    [6, 9.6, 10.1],
+    [7, 1.6, 2],
+    [11, 4.3, 4.8],
+  ]) {
+    const frame = replay({
+      ...scene,
+      x: CATHEDRAL.x - depth,
+      segments: [strafe],
+    }).at(-1);
+    const distance = CATHEDRAL.z - frame.z;
+    assert.ok(
+      distance > min && distance < max,
+      `stopped at ${distance} in bay ${depth}`,
+    );
+  }
+});
+
+test('the tower stairs reach the gallery from either aisle without jumping', () => {
+  const scene = scenarios['cathedral-gallery'];
+  const ascent = replay(scene);
+  const top = ascent.at(-1);
+  assert.ok(Math.abs(top.z - CATHEDRAL.z) < 0.1);
+  assert.ok(top.y - EYE_HEIGHT > CATHEDRAL.y + 6.9);
+  for (const [i, step] of ascent.entries()) {
+    const rise = step.y - (ascent[i - 1] ?? step).y;
+    assert.ok(rise >= 0 && rise <= 0.25, 'continuous climb');
+  }
+  const landing = replay({
+    ...scene,
+    segments: [
+      ...scene.segments,
+      { frames: 7, forward: -1 },
+      { frames: 82, sideways: -1 },
+      { frames: 46, forward: -1 },
+      { frames: 34, sideways: -1 },
+      { frames: 96, forward: 1 },
+    ],
+  }).at(-1);
+  assert.ok(Math.abs(landing.x - scene.x) < 0.1);
+  assert.ok(Math.abs(landing.z + scene.z - 2 * CATHEDRAL.z) < 0.15);
+  assert.ok(Math.abs(landing.y - EYE_HEIGHT - CATHEDRAL.y) < 0.01);
+});
+
+test('walking to the wall at each turn still leads onto the gallery', () => {
+  const scene = scenarios['cathedral-gallery'];
+  const [lower, turn, across, , upper, enter] = scene.segments;
+  const top = replay({
+    ...scene,
+    segments: [
+      { ...lower, frames: 120 },
+      turn,
+      { ...across, frames: 60 },
+      turn,
+      { ...upper, frames: 80 },
+      enter,
+    ],
+  }).at(-1);
+  assert.ok(Math.abs(top.z - CATHEDRAL.z) < 0.5);
+  assert.ok(top.y - EYE_HEIGHT > CATHEDRAL.y + 6.9);
 });
 
 test('holding the yoke completes a loop and releasing it holds pitch', () => {
